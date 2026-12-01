@@ -311,6 +311,7 @@ export const DIMENSIONS = [
   "icp",
   "script",
   "format",
+  "mechanism",
   "awareness_stage",
   "product",
   "creative_no",

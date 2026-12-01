@@ -22,7 +22,7 @@ const fmtPct = (n) => n == null ? "—" : `${Number(n).toFixed(1)}%`;
 const MAX_AN_RULES = 8;
 const DEPTH_BG = ["transparent", "#F9FAFB", "#F3F4F6", "#F3F4F6", "#E5E7EB"];
 const depthBg = (d) => DEPTH_BG[Math.min(d, DEPTH_BG.length - 1)];
-const TABS = ["Overview", "Attribution", "Win Rate", "Angles", "Sub-Angles", "Concepts", "ICP", "Formats", "NVP Buckets", "Breakdowns", "Analysis", "Data Clean Up"];
+const TABS = ["Overview", "Attribution", "Win Rate", "Angles", "Sub-Angles", "Concepts", "ICP", "Formats", "Mechanisms", "NVP Buckets", "Breakdowns", "Analysis", "Data Clean Up"];
 const THRESHOLDS = ["$1K", "$5K", "$15K", "$25K", "$50K", "$100K", "$150K+"];
 
 // Coloured relative to the account baseline (set from the manifest), so the
@@ -305,7 +305,7 @@ function AdListModal({ open, title, subtitle, ads, onClose, days, range, initial
   if (!open) return null;
 
   const downloadCsv = () => {
-    const headers = ["ad_name", "new_ad_name", "creative_no", "product", "angle", "sub_angle", "concept", "icp", "script", "format", "awareness_stage", "strategist", "naming_status", "buying_type", "campaign", "adset", "spend", "rev", "txns", "nc_rev", "nc_txns", "ncroas", "nccpa", "spend_rank"];
+    const headers = ["ad_name", "new_ad_name", "creative_no", "product", "angle", "sub_angle", "concept", "icp", "script", "format", "mechanism", "awareness_stage", "strategist", "naming_status", "buying_type", "campaign", "adset", "spend", "rev", "txns", "nc_rev", "nc_txns", "ncroas", "nccpa", "spend_rank"];
     if (HAS_NV) headers.push("pct_new_visitors");
     const escape = (v) => v == null ? "" : typeof v === "string" && /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : String(v);
     const lines = [headers.join(",")];
@@ -856,6 +856,7 @@ export default function Dashboard() {
     [ads]
   );
   const formats = useMemo(() => toBreakdownRows(groupBy(ads, "format")), [ads]);
+  const mechanisms = useMemo(() => toBreakdownRows(groupBy(ads, "mechanism")), [ads]);
   const strategists = useMemo(() => toBreakdownRows(groupBy(ads, "strategist")), [ads]);
   const launchStatuses = useMemo(() => toBreakdownRows(groupBy(ads, "launch_status")), [ads]);
 
@@ -1070,7 +1071,7 @@ export default function Dashboard() {
 
   const ALL_DIMS_LABELS = {
     angle: "Angle", sub_angle: "Sub-Angle", concept: "Concept", icp: "ICP",
-    script: "Script / Hook", format: "Format", awareness_stage: "Awareness Stage",
+    script: "Script / Hook", format: "Format", mechanism: "Mechanism", awareness_stage: "Awareness Stage",
     product: "Product", creative_no: "Ad Number", buying_type: "Buying Type",
     batch: "Batch", attribution_window: "Attribution Window", geo: "Geo",
     strategist: "Strategist", editor: "Editor", hook: "Hook", funnel: "Funnel Stage",
@@ -1079,7 +1080,7 @@ export default function Dashboard() {
   };
   Object.assign(ALL_DIMS_LABELS, { landing_page: "Landing Page" }, manifest.brand?.labels || {});
   for (const k of Object.keys(ALL_DIMS_LABELS)) if (!(manifest.ads || []).some(a => a[k])) delete ALL_DIMS_LABELS[k];
-  const TAB_DIM = { Angles: "angle", "Sub-Angles": "sub_angle", Concepts: "concept", ICP: "icp", Formats: "format" };
+  const TAB_DIM = { Angles: "angle", "Sub-Angles": "sub_angle", Concepts: "concept", ICP: "icp", Formats: "format", Mechanisms: "mechanism" };
   const visibleTabs = TABS.filter(t => !TAB_DIM[t] || ALL_DIMS_LABELS[TAB_DIM[t]]);
   const tabLabel = (t) => (t === "ICP" ? ALL_DIMS_LABELS.icp || t : t);
 
@@ -1224,7 +1225,7 @@ export default function Dashboard() {
                   <h3 style={{ fontSize: 14, fontWeight: 600, margin: 0, color: "#1F2937" }}>Weekly spend mix <span style={{ fontWeight: 400, fontSize: 11, color: "#9CA3AF" }}>· share of each week's spend, top 6 + other</span></h3>
                   <select value={wkDim} onChange={e => setWkDim(e.target.value)}
                     style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #D1D5DB", fontSize: 12, fontWeight: 600, color: "#1F2937" }}>
-                    {["angle", "format", "sub_angle", "awareness_stage", "strategist", "icp"].filter(d => ALL_DIMS_LABELS[d]).map(d => <option key={d} value={d}>{ALL_DIMS_LABELS[d] || d}</option>)}
+                    {["angle", "format", "mechanism", "sub_angle", "awareness_stage", "strategist", "icp"].filter(d => ALL_DIMS_LABELS[d]).map(d => <option key={d} value={d}>{ALL_DIMS_LABELS[d] || d}</option>)}
                   </select>
                 </div>
                 <ResponsiveContainer width="100%" height={280}>
@@ -1404,6 +1405,13 @@ export default function Dashboard() {
           <div style={{ background: "#fff", borderRadius: 10, padding: 16, border: "1px solid #E5E7EB", overflowX: "auto" }}>
             <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 12px", color: "#1F2937" }}>Format Performance ({formats.length} formats) · <span style={{ fontWeight: 400, color: "#9CA3AF" }}>click a row to drill into creatives</span></h3>
             <BreakdownTable rows={formats} nameLabel="Format" dim="format" onRowClick={r => openModal(`Format: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
+          </div>
+        )}
+
+        {tab === "Mechanisms" && (
+          <div style={{ background: "#fff", borderRadius: 10, padding: 16, border: "1px solid #E5E7EB", overflowX: "auto" }}>
+            <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 12px", color: "#1F2937" }}>Mechanism Performance ({mechanisms.length} mechanisms) · <span style={{ fontWeight: 400, color: "#9CA3AF" }}>click a row to drill into creatives</span></h3>
+            <BreakdownTable rows={mechanisms} nameLabel="Mechanism" dim="mechanism" onRowClick={r => openModal(`Mechanism: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
           </div>
         )}
 

@@ -12,14 +12,14 @@ Driven by config.json -> "naming" (no code changes needed for a plain delimited 
   }
 
 Slot names the dashboard understands: creative_no, product, angle, sub_angle, concept, icp,
-script, format, awareness_stage, funnel, strategist, editor, hook, batch, landing_page.
+script, format, mechanism, awareness_stage, funnel, strategist, editor, hook, batch, landing_page.
 Use "-" for a slot to ignore (e.g. a date). If the convention is more complex than one
 delimiter, write a custom function in parse() below (see the docstring there).
 """
 import re
 
 COPY = re.compile(r"\s*[-–]\s*Copy(\s*\d+)?\s*", re.I)
-FIELDS = {"creative_no", "product", "angle", "sub_angle", "concept", "icp", "script", "format",
+FIELDS = {"creative_no", "product", "angle", "sub_angle", "concept", "icp", "script", "format", "mechanism",
           "awareness_stage", "funnel", "strategist", "editor", "hook", "batch", "landing_page"}
 PEOPLE = {"strategist", "editor"}
 NONE = {"", "NONE", "NA", "N/A", "X", "-", "NULL"}

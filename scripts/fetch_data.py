@@ -32,7 +32,7 @@ WINDOW_DAYS = 120          # days of history shown
 MATURE_DAYS = 14           # a creative counts in win rates once it is this many days old
 LOOKBACK = "2024-01-01"    # how far back to look for an ad's first spend day
 THUMBS = "https://files.triplewhale.com/thumbnails/facebook-ads"
-DIMS = ["product", "angle", "sub_angle", "concept", "icp", "script", "format", "awareness_stage", "creative_no",
+DIMS = ["product", "angle", "sub_angle", "concept", "icp", "script", "format", "mechanism", "awareness_stage", "creative_no",
         "strategist", "editor", "hook", "batch", "landing_page"]
 
 
@@ -47,7 +47,13 @@ def load_env():
 
 
 def config():
-    raw = os.environ.get("DASHBOARD_CONFIG") or (ROOT / "config.json").read_text()
+    # GitHub secrets cap at 48 KB, so a big config is stored as "xz:" + base64(xz(json)),
+    # split across DASHBOARD_CONFIG, DASHBOARD_CONFIG_2, DASHBOARD_CONFIG_3 (joined in order).
+    raw = "".join(os.environ.get(n, "") for n in ("DASHBOARD_CONFIG", "DASHBOARD_CONFIG_2", "DASHBOARD_CONFIG_3"))
+    raw = raw.strip() or (ROOT / "config.json").read_text(encoding="utf-8")
+    if raw.startswith("xz:"):
+        import base64, lzma
+        raw = lzma.decompress(base64.b64decode(raw[3:])).decode("utf-8")
     c = json.loads(raw)
     for k in ("name", "shop"):
         if not c.get(k):

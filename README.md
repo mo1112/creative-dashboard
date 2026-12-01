@@ -52,7 +52,7 @@ The data is never committed. If a refresh fails, the last published data is kept
 - **`business_ids`** (optional): makes Ads Manager links open inside the right Business Manager.
 - **`labels`** (optional): renames a field in the UI.
 - **`naming`:** maps the brand's ad-name convention to dashboard fields.
-  - Slot names you can use: `creative_no, product, angle, sub_angle, concept, icp, script, format, awareness_stage, funnel, strategist, editor, hook, batch, landing_page`. Use `-` to skip a slot.
+  - Slot names you can use: `creative_no, product, angle, sub_angle, concept, icp, script, format, mechanism, awareness_stage, funnel, strategist, editor, hook, batch, landing_page`. Use `-` to skip a slot.
   - If one separator can't describe the convention, rewrite `parse()` in `scripts/naming.py`.
 
 ## Local commands
