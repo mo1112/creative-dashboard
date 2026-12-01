@@ -222,6 +222,11 @@ def build(c, daily, ads, first, start, end):
         video = next((a["vurl"] for a in rows if a.get("vurl")), None)
         kind = (top.get("kind") or "").lower()
         fmt = tags.get("format") or {"video": "Video", "image": "Static", "dynamic": "Dynamic"}.get(kind)
+        # Statics and dynamic ads are not hand-labelled; show them as "Statics" instead of "(untagged)".
+        if fmt in ("Static", "Dynamic"):
+            for k in ("angle", "sub_angle", "icp", "script", "mechanism", "awareness_stage", "product"):
+                if not tags.get(k):
+                    tags[k] = "Statics"
         camp = top.get("campaign") or ""
         bt = re.search(r"\b(CBO|ABO|ASC)\b", camp, re.I)
         dt = fd[2:4] + fd[5:7] + fd[8:10] if fd else None
