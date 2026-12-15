@@ -1317,7 +1317,7 @@ export default function Dashboard() {
         )}
 
         {tab === "Attribution" && (
-          <Attribution attr={manifest.attr} tagAds={tagAds} days={manifest.days || []} start={isoOf(dateStart)} end={isoOf(dateEnd)} />
+          <Attribution attr={manifest.attr} tagAds={tagAds} product={productSel} days={manifest.days || []} start={isoOf(dateStart)} end={isoOf(dateEnd)} />
         )}
 
         {tab === "Win Rate" && (

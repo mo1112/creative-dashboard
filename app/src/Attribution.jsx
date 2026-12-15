@@ -8,8 +8,8 @@ import { countVisitors, entriesForAds, entriesForAdset, entriesForCampaign, hasV
 // Visitor entries under a set of table rows (campaign / ad set by id, so visits Triple Whale tied to the
 // campaign but not to an ad still count, as in Triple Whale). null = everything (the whole Meta channel).
 function nodeEntries(n) {
-  if (n.kind === "c") return n.id ? entriesForCampaign(n.id) : n.kids.flatMap(s => s.kids.flatMap(a => entriesForAds([a.id])));
-  if (n.kind === "s") return n.id ? entriesForAdset(n.id) : n.kids.flatMap(a => entriesForAds([a.id]));
+  if (n.kind === "c") return n.id && !n.byAd ? entriesForCampaign(n.id) : n.kids.flatMap(s => s.kids.flatMap(a => entriesForAds([a.id])));
+  if (n.kind === "s") return n.id && !n.byAd ? entriesForAdset(n.id) : n.kids.flatMap(a => entriesForAds([a.id]));
   return entriesForAds([n.id]);
 }
 const entriesOf = (nodes, all) => (all ? null : [...new Set(nodes.flatMap(nodeEntries))]);
@@ -214,7 +214,7 @@ function TipBox({ active, payload, label, rows }) {
   );
 }
 
-export default function Attribution({ attr, tagAds, days, start, end, accent = "var(--d-accent)" }) {
+export default function Attribution({ attr, tagAds, product = "All", days, start, end, accent = "var(--d-accent)" }) {
   // Meta ad id -> its creative (tags). One creative can run as many Meta ads.
   const tagOf = useMemo(() => {
     const m = new Map();
@@ -246,15 +246,18 @@ export default function Attribution({ attr, tagAds, days, start, end, accent = "
   // Per-ad totals for the range, then ad set / campaign roll-ups.
   const tree = useMemo(() => {
     if (!attr) return null;
-    const camps = attr.campaigns.map((c, i) => ({ kind: "c", i, key: `c:${i}`, name: c[1], status: c[2], db: c[3], lb: c[4], id: c[5] || "", v: zero(), kids: [], ads: [] }));
-    const sets = attr.adsets.map((s, i) => ({ kind: "s", i, key: `s:${i}`, name: s[1], ci: s[2], status: s[3], db: s[4], lb: s[5], id: s[6] || "", v: zero(), kids: [] }));
+    // The product filter at the top: keep only ads whose creative sells that product.
+    const byAd = product !== "All";
+    const keep = id => !byAd || tagOf(id)?.product === product;
+    const camps = attr.campaigns.map((c, i) => ({ kind: "c", i, key: `c:${i}`, name: c[1], status: c[2], db: c[3], lb: c[4], id: c[5] || "", byAd, v: zero(), kids: [], ads: [] }));
+    const sets = attr.adsets.map((s, i) => ({ kind: "s", i, key: `s:${i}`, name: s[1], ci: s[2], status: s[3], db: s[4], lb: s[5], id: s[6] || "", byAd, v: zero(), kids: [] }));
     for (const s of sets) camps[s.ci]?.kids.push(s);
     const ads = attr.ads.map((a, i) => {
       const v = zero();
       for (const r of a[5]) if (r[0] >= lo && r[0] <= hi) add(v, r);
       const set = sets[a[2]];
-      const node = { kind: "a", i, key: `a:${i}`, id: a[0], name: a[1], si: a[2], ci: set?.ci, status: a[3], account: a[4], v, dd: a[5], img: a[6] || "", video: a[7] || "" };
-      if (set) {
+      const node = { kind: "a", i, key: `a:${i}`, id: a[0], name: a[1], si: a[2], ci: set?.ci, status: a[3], account: a[4], v, dd: a[5], img: a[6] || "", video: a[7] || "", out: !keep(a[0]) };
+      if (set && !node.out) {
         set.kids.push(node); for (let j = 0; j < N; j++) set.v[j] += v[j];
         if (!set.account && node.account) set.account = node.account;
         const c = camps[set.ci]; if (c && !c.account && node.account) c.account = node.account;
@@ -262,14 +265,22 @@ export default function Attribution({ attr, tagAds, days, start, end, accent = "
       return node;
     });
     for (const s of sets) { const c = camps[s.ci]; if (c) for (let j = 0; j < N; j++) c.v[j] += s.v[j]; }
+    // Filtered: drop ads of other products, and ad sets / campaigns left with none of this product's ads.
+    if (byAd) {
+      for (const c of camps) c.kids = c.kids.filter(s => s.kids.length);
+      for (const s of sets) if (!s.kids.length) s.out = true;
+      for (const c of camps) if (!c.kids.length) c.out = true;
+    }
     // Campaign / ad set with no status from Meta: "On" if any of its ads is.
     for (const s of sets) if (!s.status) s.status = s.kids.find(a => isOn(a.status))?.status || s.kids[0]?.status || "";
     for (const c of camps) if (!c.status) c.status = c.kids.find(s => isOn(s.status))?.status || c.kids[0]?.status || "";
     // Visitors are distinct people per row over the range, never a sum of days or of child rows.
     if (hasVisitors()) for (const n of [...camps, ...sets, ...ads]) { const c = countVisitors(nodeEntries(n), lo, hi); n.v[13] = c.nv; n.v[14] = c.vis; }
     else for (const n of [...camps, ...sets, ...ads]) { n.v[13] = 0; n.v[14] = 0; } // no exact count: show "—", never a sum
-    return { camps, sets, ads };
-  }, [attr, lo, hi]);
+    const live = n => !n.out;
+    const all = byAd ? entriesOf(ads.filter(live), false) : null; // "everything" = this product's ads only
+    return { camps: camps.filter(live), sets: sets.filter(live), ads: ads.filter(live), all, byAd };
+  }, [attr, lo, hi, product, tagOf]);
 
   // Ads feeding the charts: the ticked rows (any level), else everything.
   const chartAds = useMemo(() => {
@@ -281,8 +292,9 @@ export default function Attribution({ attr, tagAds, days, start, end, accent = "
   // Visitor entries of the ticked rows themselves (a campaign also counts visits tied to it but not to
   // an ad); null with nothing ticked = the whole Meta channel.
   const pickedEntries = useMemo(() => {
-    if (!tree || !hasVisitors() || !picked.size) return null;
-    const byKey = k => { const [t, i] = k.split(":"); return (t === "c" ? tree.camps : t === "s" ? tree.sets : tree.ads)[+i]; };
+    if (!tree || !hasVisitors()) return null;
+    if (!picked.size) return tree.all;
+    const byKey = k => { const [t] = k.split(":"); return (t === "c" ? tree.camps : t === "s" ? tree.sets : tree.ads).find(n => n.key === k); };
     return entriesOf([...picked].map(byKey).filter(Boolean), false);
   }, [tree, picked]);
 
@@ -326,7 +338,7 @@ export default function Attribution({ attr, tagAds, days, start, end, accent = "
   const counted = (level === "campaign" ? tree.camps : level === "adset" ? tree.sets : tree.ads).filter(n => match(n) && (!activeOnly || isOn(n.status)) && (visible(n) || n.v.some(x => x)));
   const hiddenN = counted.length - top.length;
   const shownV = counted.reduce((v, n) => { for (let j = 0; j < N; j++) v[j] += n.v[j]; return v; }, zero());
-  if (hasVisitors()) { const c = countVisitors(!q && !activeOnly ? null : entriesOf(counted, false), lo, hi); shownV[13] = c.nv; shownV[14] = c.vis; } // distinct people across the rows counted
+  if (hasVisitors()) { const c = countVisitors(!q && !activeOnly ? tree.all : entriesOf(counted, false), lo, hi); shownV[13] = c.nv; shownV[14] = c.vis; } // distinct people across the rows counted
   else { shownV[13] = 0; shownV[14] = 0; }
   const shownTotal = kpis(shownV);
 
@@ -391,7 +403,7 @@ export default function Attribution({ attr, tagAds, days, start, end, accent = "
     nvp: ["% New Visitors", v => (v == null ? "—" : `${v.toFixed(1)}%`)],
     ncroas: ["NC ROAS (TW)", v => (v == null ? "—" : `${v.toFixed(2)}x`)], nccpa: ["NC CPA (TW)", money],
   };
-  const pickedNote = picked.size ? `${picked.size} row${picked.size > 1 ? "s" : ""} ticked` : "All Meta";
+  const pickedNote = picked.size ? `${picked.size} row${picked.size > 1 ? "s" : ""} ticked` : product !== "All" ? `All ${product} ads` : "All Meta";
 
   return (
     <div>
