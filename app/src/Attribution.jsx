@@ -3,15 +3,89 @@ import { ComposedChart, BarChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveCo
 import { openExternal, adsManagerUrl, campaignUrl, adsetUrl } from "./links.js";
 import AdPreview, { PlayBadge, playable } from "./AdPreview.jsx";
 import DailyView from "./Daily.jsx";
+import { countVisitors, entriesForAds, entriesForAdset, entriesForCampaign, hasVisitors } from "./visitors.js";
 
-// attr dd row -> the row shape DailyView reads:
-// [dayIdx, spend, rev, orders, nc_rev, nc_orders, new_visitors, visitors, impressions, clicks]
-const toDaily = r => [r[0], r[1], r[2], r[3], r[8], r[9], r[14], r[15], r[6], r[7]];
+// Visitor entries under a set of table rows (campaign / ad set by id, so visits Triple Whale tied to the
+// campaign but not to an ad still count, as in Triple Whale). null = everything (the whole Meta channel).
+function nodeEntries(n) {
+  if (n.kind === "c") return n.id ? entriesForCampaign(n.id) : n.kids.flatMap(s => s.kids.flatMap(a => entriesForAds([a.id])));
+  if (n.kind === "s") return n.id ? entriesForAdset(n.id) : n.kids.flatMap(a => entriesForAds([a.id]));
+  return entriesForAds([n.id]);
+}
+const entriesOf = (nodes, all) => (all ? null : [...new Set(nodes.flatMap(nodeEntries))]);
+
+// attr dd row -> the row shape DailyView reads, with Triple Whale's revenue and orders (r[4], r[5]),
+// the same as every other daily table: [dayIdx, spend, rev, orders, nc_rev, nc_orders, new_visitors,
+// visitors, impressions, clicks]
+const toDaily = r => [r[0], r[1], r[4], r[5], r[8], r[9], r[14], r[15], r[6], r[7]];
 const adsUnder = n => n.kind === "a" ? [n] : n.kind === "s" ? n.kids : n.kids.flatMap(s => s.kids);
 
 // Day-by-day view of one campaign, ad set or ad, the same chart the concept pages use.
-function DailyModal({ node, days, start, end, onClose }) {
+
+// Tag strip for the by-day popup: an ad's tags, or for a campaign / ad set the tags of the ads under it
+// (each value with its share of the row's spend in the range, biggest first).
+const TAG_FIELDS = [
+  ["task_id", "Card"], ["product", "Product"], ["concept", "Concept"], ["angle", "Angle"], ["sub_angle", "Trigger"],
+  ["mechanism", "Mechanism"], ["format", "Format"], ["script", "Structure"], ["awareness_stage", "Awareness"],
+  ["icp", "ICP"], ["hook", "Hook"], ["strategist", "Strategist"],
+];
+// One creative's tags (the ad list popup's by-day view).
+export function CreativeTagStrip({ c }) {
+  const rows = TAG_FIELDS.map(([k, label]) => ({ k, label, v: c?.[k] })).filter(r => r.v != null && r.v !== "");
+  if (!rows.length) return <div style={{ fontSize: 11, color: MUTED, marginBottom: 10 }}>No tags for this ad yet.</div>;
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", padding: "8px 10px", background: "#F9FAFB", border: `1px solid ${LINE}`, borderRadius: 8, marginBottom: 10 }}>
+      {rows.map(r => (
+        <div key={r.k} style={{ fontSize: 11, lineHeight: 1.5 }}>
+          <span style={{ fontSize: 9, fontWeight: 700, color: MUTED, textTransform: "uppercase", letterSpacing: 0.4, marginRight: 5 }}>{r.label}</span>
+          <span style={{ color: INK }}>{r.v}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function TagStrip({ node, tagOf }) {
+  const rows = useMemo(() => {
+    const under = adsUnder(node);
+    const total = under.reduce((t, a) => t + (a.v?.[0] || 0), 0);
+    return TAG_FIELDS.map(([k, label]) => {
+      const by = new Map();
+      for (const a of under) {
+        const c = tagOf(a.id); const val = c?.[k];
+        if (val == null || val === "") continue;
+        by.set(val, (by.get(val) || 0) + (a.v?.[0] || 0));
+      }
+      const vals = [...by.entries()].sort((x, y) => y[1] - x[1]).map(([v, sp]) => ({ v, share: total ? (sp / total) * 100 : null }));
+      return { k, label, vals };
+    }).filter(r => r.vals.length);
+  }, [node, tagOf]);
+  const single = node.kind === "a";
+  if (!rows.length) return <div style={{ fontSize: 11, color: MUTED, marginBottom: 12 }}>No tags for this {single ? "ad" : "row"} yet.</div>;
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", padding: "8px 10px", background: "#F9FAFB", border: `1px solid ${LINE}`, borderRadius: 8, marginBottom: 12 }}>
+      {rows.map(r => {
+        const shown = single ? r.vals : r.vals.slice(0, 3);
+        const more = r.vals.length - shown.length;
+        return (
+          <div key={r.k} style={{ fontSize: 11, lineHeight: 1.5, minWidth: 0 }}>
+            <span style={{ fontSize: 9, fontWeight: 700, color: MUTED, textTransform: "uppercase", letterSpacing: 0.4, marginRight: 5 }}>{r.label}</span>
+            <span style={{ color: INK }}>
+              {shown.map((x, i) => (
+                <Fragment key={x.v}>{i > 0 && ", "}{x.v}{!single && x.share != null && <span style={{ color: MUTED }}> {x.share > 0 && x.share < 1 ? "<1" : Math.round(x.share)}%</span>}</Fragment>
+              ))}
+              {more > 0 && <span style={{ color: MUTED }} title={r.vals.slice(3).map(x => x.v).join(", ")}> +{more} more</span>}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function DailyModal({ node, days, start, end, onClose, tagOf }) {
   const ads = useMemo(() => adsUnder(node).map(a => ({ dd: (a.dd || []).map(toDaily) })), [node]);
+  const entries = useMemo(() => (hasVisitors() ? nodeEntries(node) : undefined), [node]);
   const kind = { c: "Campaign", s: "Ad set", a: "Ad" }[node.kind];
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.5)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
@@ -23,7 +97,8 @@ function DailyModal({ node, days, start, end, onClose }) {
           </div>
           <button onClick={onClose} style={{ padding: "6px 12px", border: "none", background: INK, color: "#fff", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>Close</button>
         </div>
-        <DailyView ads={ads} days={days} start={start} end={end} roasLabel="Meta ROAS" hasNc={true} />
+        {tagOf && <TagStrip node={node} tagOf={tagOf} />}
+        <DailyView ads={ads} days={days} start={start} end={end} roasLabel="ROAS" hasNc={true} entries={entries} />
       </div>
     </div>
   );
@@ -71,7 +146,7 @@ function kpis(v) {
     mroas: spend ? mrev / spend : null, proas: spend ? prev / spend : null,
     mcpa: mord ? spend / mord : null, pcpa: pord ? spend / pord : null,
     ctr: imps ? (clk / imps) * 100 : null, cpc: clk ? spend / clk : null,
-    cpm: imps ? (spend / imps) * 1000 : null, cvr: clk ? (mord / clk) * 100 : null,
+    cpm: imps ? (spend / imps) * 1000 : null, cvr: clk ? (pord / clk) * 100 : null, // TW orders, as everywhere else
     maov: mord ? mrev / mord : null, paov: pord ? prev / pord : null,
     ncrev: v[7], ncord: v[8],
     ncroas: spend ? v[7] / spend : null, nccpa: v[8] ? spend / v[8] : null,
@@ -139,7 +214,13 @@ function TipBox({ active, payload, label, rows }) {
   );
 }
 
-export default function Attribution({ attr, days, start, end, accent = "var(--d-accent)" }) {
+export default function Attribution({ attr, tagAds, days, start, end, accent = "var(--d-accent)" }) {
+  // Meta ad id -> its creative (tags). One creative can run as many Meta ads.
+  const tagOf = useMemo(() => {
+    const m = new Map();
+    for (const c of tagAds || []) for (const id of c.meta_ad_ids || []) m.set(String(id), c);
+    return id => m.get(String(id));
+  }, [tagAds]);
   const [level, setLevel] = useState("campaign");
   const [open, setOpen] = useState(() => new Set());
   const [picked, setPicked] = useState(() => new Set()); // "c:i" | "s:i" | "a:i"
@@ -184,6 +265,9 @@ export default function Attribution({ attr, days, start, end, accent = "var(--d-
     // Campaign / ad set with no status from Meta: "On" if any of its ads is.
     for (const s of sets) if (!s.status) s.status = s.kids.find(a => isOn(a.status))?.status || s.kids[0]?.status || "";
     for (const c of camps) if (!c.status) c.status = c.kids.find(s => isOn(s.status))?.status || c.kids[0]?.status || "";
+    // Visitors are distinct people per row over the range, never a sum of days or of child rows.
+    if (hasVisitors()) for (const n of [...camps, ...sets, ...ads]) { const c = countVisitors(nodeEntries(n), lo, hi); n.v[13] = c.nv; n.v[14] = c.vis; }
+    else for (const n of [...camps, ...sets, ...ads]) { n.v[13] = 0; n.v[14] = 0; } // no exact count: show "—", never a sum
     return { camps, sets, ads };
   }, [attr, lo, hi]);
 
@@ -194,6 +278,14 @@ export default function Attribution({ attr, days, start, end, accent = "var(--d-
     return tree.ads.filter(a => picked.has(a.key) || picked.has(`s:${a.si}`) || picked.has(`c:${a.ci}`));
   }, [tree, picked]);
 
+  // Visitor entries of the ticked rows themselves (a campaign also counts visits tied to it but not to
+  // an ad); null with nothing ticked = the whole Meta channel.
+  const pickedEntries = useMemo(() => {
+    if (!tree || !hasVisitors() || !picked.size) return null;
+    const byKey = k => { const [t, i] = k.split(":"); return (t === "c" ? tree.camps : t === "s" ? tree.sets : tree.ads)[+i]; };
+    return entriesOf([...picked].map(byKey).filter(Boolean), false);
+  }, [tree, picked]);
+
   const series = useMemo(() => {
     const t = new Map();
     for (const a of chartAds) for (const r of a.dd) {
@@ -202,16 +294,23 @@ export default function Attribution({ attr, days, start, end, accent = "var(--d-
       add(v, r);
       t.set(r[0], v);
     }
+    const ent = hasVisitors() ? pickedEntries : undefined;
     const out = [];
-    for (let i = lo; i <= hi; i++) out.push({ day: days[i], label: shortDay(days[i]), ...kpis(t.get(i) || zero()) });
+    for (let i = lo; i <= hi; i++) {
+      const v = t.get(i) || zero();
+      if (ent !== undefined) { const c = countVisitors(ent, i, i); v[13] = c.nv; v[14] = c.vis; }
+      out.push({ day: days[i], label: shortDay(days[i]), ...kpis(v) });
+    }
     return out;
-  }, [chartAds, lo, hi, days]);
+  }, [chartAds, lo, hi, days, pickedEntries]);
 
   const total = useMemo(() => {
     const v = zero();
     for (const a of chartAds) for (let j = 0; j < N; j++) v[j] += a.v[j];
+    if (hasVisitors()) { const c = countVisitors(pickedEntries, lo, hi); v[13] = c.nv; v[14] = c.vis; }
+    else { v[13] = 0; v[14] = 0; }
     return kpis(v);
-  }, [chartAds]);
+  }, [chartAds, pickedEntries, lo, hi]);
 
   if (!attr) return <div style={{ ...card, color: MUTED, fontSize: 13 }}>Attribution data appears after the next data refresh.</div>;
 
@@ -222,7 +321,14 @@ export default function Attribution({ attr, days, start, end, accent = "var(--d-
   const sorter = (a, b) => { const x = val(a, sort[0]), y = val(b, sort[0]); return x < y ? -sort[1] : x > y ? sort[1] : 0; };
   const top = (level === "campaign" ? tree.camps : level === "adset" ? tree.sets : tree.ads).filter(n => visible(n) && match(n)).sort(sorter);
   const toggle = (set, setter, k) => { const s = new Set(set); s.has(k) ? s.delete(k) : s.add(k); setter(s); };
-  const shownTotal = kpis(top.reduce((v, n) => { for (let j = 0; j < N; j++) v[j] += n.v[j]; return v; }, zero()));
+  // The total counts every row that matches the search and the On filter, including rows hidden because
+  // they spent nothing (late revenue or visits), so it reconciles with Triple Whale's Meta row.
+  const counted = (level === "campaign" ? tree.camps : level === "adset" ? tree.sets : tree.ads).filter(n => match(n) && (!activeOnly || isOn(n.status)) && (visible(n) || n.v.some(x => x)));
+  const hiddenN = counted.length - top.length;
+  const shownV = counted.reduce((v, n) => { for (let j = 0; j < N; j++) v[j] += n.v[j]; return v; }, zero());
+  if (hasVisitors()) { const c = countVisitors(!q && !activeOnly ? null : entriesOf(counted, false), lo, hi); shownV[13] = c.nv; shownV[14] = c.vis; } // distinct people across the rows counted
+  else { shownV[13] = 0; shownV[14] = 0; }
+  const shownTotal = kpis(shownV);
 
   const ALL_COLS = [
     ["budget", "Budget", n => (n.kind === "a" ? "—" : budgetText(n.db, n.lb))],
@@ -280,7 +386,7 @@ export default function Attribution({ attr, days, start, end, accent = "var(--d-
     rev: ["mrev", "prev", money, "Revenue"], orders: ["mord", "pord", int, "Orders"], aov: ["maov", "paov", money, "AOV"],
   }[revMetric];
   const LINES = {
-    cpc: ["CPC (outbound)", money], cvr: ["CVR", v => pct(v)], ctr: ["CTR (outbound)", v => pct(v)],
+    cpc: ["CPC", money], cvr: ["CVR", v => pct(v)], ctr: ["CTR", v => pct(v)],
     cpm: ["CPM", money], mcpa: ["CPA (Meta)", money], maov: ["AOV (Meta)", money],
     nvp: ["% New Visitors", v => (v == null ? "—" : `${v.toFixed(1)}%`)],
     ncroas: ["NC ROAS (TW)", v => (v == null ? "—" : `${v.toFixed(2)}x`)], nccpa: ["NC CPA (TW)", money],
@@ -296,7 +402,7 @@ export default function Attribution({ attr, days, start, end, accent = "var(--d-
         </div>
         <div style={{ display: "flex", gap: 10, fontSize: 11, color: MUTED }}>
           <span>{chip("tw")} {attr.tw_label || "Triple Whale pixel"}</span>
-          <span>{chip("meta")} Meta-reported, 7-day click / 1-day view</span>
+          <span>{chip("meta")} Meta-reported, Meta's own attribution setting</span>
         </div>
       </div>
 
@@ -518,7 +624,7 @@ export default function Attribution({ attr, days, start, end, accent = "var(--d-
             <tfoot>
               <tr style={{ background: "#F9FAFB" }}>
                 <td style={{ ...td, fontWeight: 700 }} />
-                <td style={{ ...td, fontWeight: 700, textAlign: "left" }} colSpan={3}>Total · {top.length.toLocaleString()} {level === "campaign" ? "campaigns" : level === "adset" ? "ad sets" : "ads"}</td>
+                <td style={{ ...td, fontWeight: 700, textAlign: "left" }} colSpan={3}>Total · {top.length.toLocaleString()} {level === "campaign" ? "campaigns" : level === "adset" ? "ad sets" : "ads"}{hiddenN > 0 ? <span style={{ fontWeight: 400, color: MUTED }} title="Rows with no spend in this range but with revenue, orders or visits. Counted in the total so it matches Triple Whale."> · plus {hiddenN} with no spend</span> : null}</td>
                 {COLS.map(([k, , f]) => <td key={k} style={{ ...td, fontWeight: 700 }}>{k === "budget" ? "" : f({ kind: "t", m: shownTotal })}</td>)}
               </tr>
             </tfoot>
@@ -532,12 +638,12 @@ export default function Attribution({ attr, days, start, end, accent = "var(--d-
           </div>
         )}
         <div style={{ padding: "8px 14px 12px", fontSize: 11, color: MUTED }}>
-          {attr.meta_api ? "Status and budgets are read from Meta (view only)." : "Status = spent on the latest day of data (no Meta connection, so no budgets)."} CVR = Meta purchases ÷ outbound clicks. {attr.note || ""}
+          {attr.meta_api ? "Status and budgets are read from Meta (view only)." : "Status = spent on the latest day of data (no Meta connection, so no budgets)."} CVR = Triple Whale purchases ÷ clicks. Clicks are Triple Whale's Clicks column. {attr.note || ""}
           Rows show anything that spent in the selected dates, plus everything currently on.
         </div>
       </div>
       <AdPreview ad={preview} onClose={() => setPreview(null)} />
-      {dailyOf && <DailyModal node={dailyOf} days={days} start={start} end={end} onClose={() => setDailyOf(null)} />}
+      {dailyOf && <DailyModal node={dailyOf} days={days} start={start} end={end} tagOf={tagAds ? tagOf : null} onClose={() => setDailyOf(null)} />}
     </div>
   );
 }

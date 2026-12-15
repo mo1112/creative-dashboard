@@ -27,13 +27,18 @@ from naming import clean, configure, parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 API = "https://api.triplewhale.com/api/v2/orcabase/api/sql"
-META = "channel = 'facebook-ads' AND model = 'Triple Attribution' AND attribution_window = '7_days'"
+# Triple Whale's Attribution page (Acquisition > Attribution) is set to Triple Attribution with a 1-day window
+# (checked 12/15). Always filter the window: a query that filters the model but not the window silently
+# returns the Lifetime rows. If the team changes the window in Triple Whale, set "attribution_window" in config.json.
+WINDOW = "1_day"
+META = "channel = 'facebook-ads' AND model = 'Triple Attribution' AND attribution_window = '1_day'"
 WINDOW_DAYS = 120          # days of history shown
 MATURE_DAYS = 14           # a creative counts in win rates once it is this many days old
 LOOKBACK = "2024-01-01"    # how far back to look for an ad's first spend day
 THUMBS = "https://files.triplewhale.com/thumbnails/facebook-ads"
 DIMS = ["product", "angle", "sub_angle", "concept", "icp", "script", "format", "mechanism", "awareness_stage", "creative_no",
-        "strategist", "editor", "hook", "batch", "landing_page"]
+        "strategist", "editor", "hook", "batch", "landing_page", "adset_label", "task_id"]
+TASK = re.compile(r"\bT-?(\d{3})\b", re.I)   # editor-sheet task id in our own ad names (T-266, T235)
 
 
 def load_env():
@@ -119,35 +124,84 @@ def pull(c, key, start, end):
         x = min(d + timedelta(days=6), end)
         a, b = d.isoformat(), x.isoformat()
         daily += sql(shop, f"""
-            SELECT toString(ad_id) AS ad, toString(event_date) AS d, sum(spend) AS spend,
+            SELECT if(toString(ad_id) IN ('', '0', '(not set)'), concat('(not set)|', toString(campaign_id)), toString(ad_id)) AS ad, toString(event_date) AS d, sum(spend) AS spend,
                    sum(channel_reported_conversion_value) AS meta_rev, sum(channel_reported_conversions) AS meta_orders,
                    sum(order_revenue) AS px_rev, sum(orders_quantity) AS px_orders,
                    sum(new_customer_order_revenue) AS nc_rev, sum(new_customer_orders) AS nc_orders,
                    sum(new_visitors) AS nv, sum(unique_visitors) AS vis,
-                   sum(impressions) AS imps, sum(outbound_clicks) AS clk
+                   sum(impressions) AS imps, sum(clicks) AS clk, sum(outbound_clicks) AS oclk
             FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{a}' AND '{b}'
-            GROUP BY ad, d HAVING spend > 0 OR meta_rev > 0 OR px_rev > 0""", a, b, key)
+            GROUP BY ad, d HAVING spend > 0 OR meta_rev > 0 OR px_rev > 0 OR px_orders > 0 OR nc_orders > 0 OR meta_orders > 0 OR imps > 0 OR clk > 0 OR vis > 0""", a, b, key)
         d = x + timedelta(days=1)
     ads = sql(shop, f"""
-        SELECT toString(ad_id) AS ad, argMax(ad_name, event_date) AS name, argMax(adset_name, event_date) AS adset,
+        SELECT if(toString(ad_id) IN ('', '0', '(not set)'), concat('(not set)|', toString(campaign_id)), toString(ad_id)) AS ad, argMax(ad_name, event_date) AS name, argMax(adset_name, event_date) AS adset,
                argMax(campaign_name, event_date) AS campaign, replaceOne(toString(argMax(account_id, event_date)), 'act_', '') AS account,
-               argMax(toString(campaign_id), event_date) AS campaign_id, argMax(toString(adset_id), event_date) AS adset_id,
+               argMax(toString(campaign_id), event_date) AS camp_id, argMax(toString(adset_id), event_date) AS set_id,
                argMaxIf(video_content_hash, event_date, video_content_hash != '') AS vhash,
                argMaxIf(video_url, event_date, video_url != '') AS vurl,
                argMaxIf(ad_image_url, event_date, ad_image_url != '') AS img,
                argMaxIf(destination_url, event_date, destination_url != '') AS dest,
-               argMax(ad_type, event_date) AS kind, sum(spend) AS total
+               argMax(ad_type, event_date) AS kind, sum(spend) AS total,
+               sum(orders_quantity) AS px_o, sum(order_revenue) AS px_r, sum(unique_visitors) AS px_v
         FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{s}' AND '{e}'
-        GROUP BY ad HAVING total > 0""", s, e, key)
+        GROUP BY ad""", s, e, key)
+    # Every ad with any row, revenue on days without spend included. Triple Whale only returns those
+    # pixel-only rows when the query reads a pixel column, hence px_o / px_r / px_v above (12/15).
     first = sql(shop, f"""
         SELECT toString(ad_id) AS ad, toString(minIf(event_date, spend > 0)) AS first_day
         FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{LOOKBACK}' AND '{e}'
           AND ad_id IN (SELECT DISTINCT ad_id FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{s}' AND '{e}' AND spend > 0)
         GROUP BY ad""", LOOKBACK, e, key)
-    return daily, ads, {r["ad"]: str(r["first_day"])[:10] for r in first}
+    # Visitors, one row per (day, ad, visitor). Triple Whale counts unique visitors as distinct people
+    # inside whatever is being looked at, so they cannot be added up across days or ads. sessions_table
+    # reproduces Triple Whale's figures exactly (checked 12/15 at channel, ad and day level); the dashboard
+    # counts distinct visitors from these rows for any set of ads and dates.
+    vis, d = [], start
+    while d <= end:
+        x = min(d + timedelta(days=1), end)   # 2 days a query: the API caps results at 50,000 rows
+        a, b = d.isoformat(), x.isoformat()
+        vis += sql(shop, f"""
+            SELECT toString(event_date) AS d, toString(ad_id) AS ad, toString(campaign_id) AS c, toString(adset_id) AS s,
+                   cityHash64(triple_id) AS v, max(is_new_visitor) AS nw
+            FROM sessions_table WHERE channel = 'facebook-ads' AND event_date BETWEEN '{a}' AND '{b}'
+            GROUP BY d, ad, c, s, v""", a, b, key)
+        d = x + timedelta(days=1)
+    return daily, ads, {r["ad"]: str(r["first_day"])[:10] for r in first}, vis
 
 
-def build(c, daily, ads, first, start, end):
+def finalize_tags(c, tags, rows):
+    """Bring a creative's tags onto the ClickUp vocabulary (config.json holds the brand words).
+
+    Order: the ClickUp card's tags for our own ads (config task_tags, by the T-### in the ad name) win;
+    then hand labels from watching the video (already merged); then what the names say. Product is the
+    one the landing page sells when the page says so (config product_pages), and Concept is the pain
+    point that product treats (config concept_from_product). The concept read from ad set names is kept
+    as "Ad Set Name". Old values renamed in ClickUp are renamed here (config renames)."""
+    t = dict(tags)
+    names = [a.get("name") or "" for a in rows]
+    task = next((f"T-{m.group(1)}" for nm in names for m in [TASK.search(nm)] if m), None)
+    if task:
+        t["task_id"] = task
+    if t.get("concept"):
+        t["adset_label"] = t.pop("concept")
+    page = next((landing(a.get("dest")) for a in rows if a.get("dest")), None) or ""
+    for rx, prod in c.get("product_pages") or []:
+        if re.search(rx, page, re.I):
+            t["product"] = prod
+            break
+    else:
+        if t.get("product") in ("Statics", "Unclear"):
+            t.pop("product")
+    t.update((c.get("task_tags") or {}).get(task) or {})
+    for field, m in (c.get("renames") or {}).items():
+        if t.get(field) in m:
+            t[field] = m[t[field]]
+    if not (c.get("task_tags") or {}).get(task, {}).get("concept"):
+        t["concept"] = (c.get("concept_from_product") or {}).get(t.get("product")) or t.get("concept")
+    return t
+
+
+def build(c, daily, ads, first, start, end, vis=()):
     biz = c.get("business_ids", {})
     configure(c)
     # Start once there is both new-customer data and spend: NC ratios never divide by spend the
@@ -167,6 +221,41 @@ def build(c, daily, ads, first, start, end):
     weeks = sorted({monday(d) for d in days})
     widx = {w: i for i, w in enumerate(weeks)}
 
+    # Visitor rows -> compact arrays for the app, plus per-ad lookups for the figures computed here.
+    vis_ads, vis_ad_idx, vid = [], {}, {}
+    vrows = []
+    for r in vis:
+        di = didx.get(str(r["d"])[:10])
+        if di is None:
+            continue
+        ak = (str(r["ad"] or ""), str(r["c"] or ""), str(r["s"] or ""))
+        if ak not in vis_ad_idx:
+            vis_ad_idx[ak] = len(vis_ads); vis_ads.append(ak)
+        v = vid.setdefault(r["v"], len(vid))
+        vrows.append((di, vis_ad_idx[ak], v, 1 if n(r["nw"]) else 0))
+    by_ad = defaultdict(list)
+    for di, ai, v, nw in vrows:
+        by_ad[vis_ads[ai][0]].append((di, v, nw))
+    didx_set = set(range(len(days)))
+
+    def day_visitors(ids):
+        seen, new = defaultdict(set), defaultdict(set)
+        for i in ids:
+            for di, v, nw in by_ad.get(i, ()):
+                seen[di].add(v)
+                if nw:
+                    new[di].add(v)
+        return {di: (len(new[di]), len(s)) for di, s in seen.items()}
+
+    def window_visitors(ids):
+        seen, new = set(), set()
+        for i in ids:
+            for di, v, nw in by_ad.get(i, ()):
+                seen.add(v)
+                if nw:
+                    new.add(v)
+        return len(new), len(seen)
+
     groups = defaultdict(list)
     for a in ads:
         a["tags"] = {k: v for k, v in parse(a.get("name") or "", a.get("adset") or "", a.get("campaign") or "").items() if v not in (None, "")}
@@ -185,32 +274,43 @@ def build(c, daily, ads, first, start, end):
                 tags.setdefault(k, v)
         # Hand labels from creative teardowns (config.json -> "creative_tags", keyed by creative_key) win over the name.
         tags.update({k: v for k, v in ((c.get("creative_tags") or {}).get(gk) or {}).items() if k in DIMS and v})
+        tags = finalize_tags(c, tags, rows)
         ids = [a["ad"] for a in rows]
-        dd, wk = defaultdict(lambda: [0.0] * 9), defaultdict(lambda: [0.0] * 4)
+        # dd rows: [day, spend, rev, orders, nc_rev, nc_orders, new_visitors, visitors, impressions, clicks,
+        #           meta_rev, meta_orders, outbound_clicks]. Revenue and orders are Triple Whale's (Triple
+        #           Attribution, 1-day, as on its Attribution page); meta_* are what Meta reports. Visitors are
+        #           distinct people per day across all copies of the creative (from sessions_table).
+        dd, wk = defaultdict(lambda: [0.0] * 12), defaultdict(lambda: [0.0] * 4)
         for i in ids:
             for r in per.get(i, []):
                 d = r["d"][:10]
-                vals = [n(r[k]) for k in ("spend", "meta_rev", "meta_orders", "nc_rev", "nc_orders", "nv", "vis", "imps", "clk")]
+                vals = [n(r[k]) for k in ("spend", "px_rev", "px_orders", "nc_rev", "nc_orders")] + [0, 0] + \
+                       [n(r[k]) for k in ("imps", "clk", "meta_rev", "meta_orders", "oclk")]
                 v = dd[didx[d]]
                 for j, x in enumerate(vals):
                     v[j] += x
                 w = wk[widx[monday(d)]]
                 w[0] += vals[0]; w[1] += vals[1]; w[2] += vals[3]; w[3] += vals[4]
-        t = [sum(v[j] for v in dd.values()) for j in range(9)]
-        spend, rev, txns, nc_rev, nc_txns, nv, vis, imps, clk = t
-        if spend <= 0 and rev <= 0:
+        for di, (nv_d, vis_d) in day_visitors(ids).items():
+            if di in didx_set:
+                dd[di][5], dd[di][6] = nv_d, vis_d
+        t = [sum(v[j] for v in dd.values()) for j in range(12)]
+        spend, rev, txns, nc_rev, nc_txns, _, _, imps, clk, meta_rev, meta_txns, oclk = t
+        nv, vis = window_visitors(ids)
+        if not any(t) and not vis:
             continue
         firsts = sorted(first[i] for i in ids if first.get(i))
         fd = firsts[0] if firsts else None
         m = {"spend": round(spend, 2), "rev": round(rev, 2), "txns": txns, "pixel_rev": round(rev, 2), "pixel_txns": txns,
-             "meta_rev": round(rev, 2), "meta_txns": txns, "nc_rev": round(nc_rev, 2), "nc_txns": nc_txns,
+             "meta_rev": round(meta_rev, 2), "meta_txns": meta_txns, "outbound_clicks": oclk,
+             "meta_roas": round(meta_rev / spend, 4) if spend else 0, "nc_rev": round(nc_rev, 2), "nc_txns": nc_txns,
              "ncroas": round(nc_rev / spend, 4) if spend else None, "nccpa": round(spend / nc_txns, 2) if nc_txns else None,
              "new_visitors": nv, "visitors": vis, "pct_new_visitors": round(nv / vis * 100, 2) if vis else None,
              "impressions": imps, "clicks": clk, "roas": round(rev / spend, 4) if spend else 0,
              "pct_new": round(nc_txns / txns * 100, 2) if txns else None, "aov": round(rev / txns, 2) if txns else None,
              "cpa": round(spend / txns, 4) if txns else None, "cpm": round(spend / imps * 1000, 4) if imps else 0,
              "cpc": round(spend / clk, 4) if clk else None, "ctr": round(clk / imps * 100, 4) if imps else None}
-        m["pixel_roas"] = m["meta_roas"] = m["roas"]
+        m["pixel_roas"] = m["roas"]
         if fd and fd >= start_s:
             cut = (date.fromisoformat(fd) + timedelta(days=13)).isoformat()
             s14 = sum(v[0] for k, v in dd.items() if days[k] <= cut)
@@ -224,7 +324,7 @@ def build(c, daily, ads, first, start, end):
         fmt = tags.get("format") or {"video": "Video", "image": "Static", "dynamic": "Dynamic"}.get(kind)
         # Statics and dynamic ads are not hand-labelled; show them as "Statics" instead of "(untagged)".
         if fmt in ("Static", "Dynamic"):
-            for k in ("angle", "sub_angle", "icp", "script", "mechanism", "awareness_stage", "product"):
+            for k in ("angle", "sub_angle", "icp", "script", "mechanism", "awareness_stage"):
                 if not tags.get(k):
                     tags[k] = "Statics"
         camp = top.get("campaign") or ""
@@ -233,6 +333,8 @@ def build(c, daily, ads, first, start, end):
         carry = bool(fd and fd < start_s)
         mature = bool(fd and (end - date.fromisoformat(fd)).days >= MATURE_DAYS)
         conv = "renamed" if tags.get("structured") else "inferred" if tags.get("concept") else "untagged"
+        if top["ad"].startswith("(not set)|"):
+            tags["display"] = "(visits and orders Triple Whale could not tie to an ad)"
         rec = {"ad_name": tags.get("display") or clean(top.get("name")) or top["ad"],
                "creative_key": tags.get("creative_key") or gk, "new_ad_name": clean(top.get("name")),
                **{k: tags.get(k) for k in DIMS}, "format": fmt, "funnel": tags.get("funnel"),
@@ -280,11 +382,14 @@ def build(c, daily, ads, first, start, end):
     for a in ads:
         rows = per.get(a["ad"], [])
         act = acct_id(a.get("account"))
-        cid, sid = [x if x not in ("", "0") else "" for x in (a.get("campaign_id") or "", a.get("adset_id") or "")]
+        cid, sid = [x if x not in ("", "0") else "" for x in (a.get("camp_id") or "", a.get("set_id") or "")]
         cname, sname = a.get("campaign") or "(no campaign)", a.get("adset") or "(no ad set)"
+        if a["ad"].startswith("(not set)|"):   # rows Triple Whale tied to no ad: kept per campaign, as it does
+            cid = cname = a["ad"].split("|", 1)[1] or "(not set)"
+            sid, sname = "(not set)", "(not set)"
         ck = cid or f"{act}|{cname}"
         camps.setdefault(ck, [len(camps), ck, cname, "", None, None, cid])
-        sk_ = sid or f"{ck}|{sname}"
+        sk_ = sid if sid and sid != "(not set)" else f"{ck}|{sname}"   # "(not set)" ad sets exist under many campaigns
         sets.setdefault(sk_, [len(sets), sk_, sname, camps[ck][0], "", None, None, sid])
         dd = []
         for r in sorted(rows, key=lambda r: r["d"]):
@@ -294,26 +399,35 @@ def build(c, daily, ads, first, start, end):
         if dd:
             live = any(r["d"][:10] in last_days and n(r["spend"]) > 0 for r in rows)
             attr_ads.append([a["ad"], a.get("name") or a["ad"], sets[sk_][0], "SPENDING" if live else "IDLE", act, dd, a.get("img") or "", a.get("vurl") or ""])
+    # Packed visitor rows for the app, sorted by ad then day: day (uint8), ad entry (uint16), visitor*2+new (uint32).
+    import base64, struct
+    vrows.sort(key=lambda t: (t[1], t[0], t[2]))
+    pack = lambda fmt, xs: base64.b64encode(struct.pack(f"<{len(xs)}{fmt}", *xs)).decode()
+    visitors = {"ads": [list(k) for k in vis_ads], "rows": len(vrows), "people": len(vid),
+                "day": pack("B", [t[0] for t in vrows]), "ad": pack("H", [t[1] for t in vrows]),
+                "v": pack("I", [t[2] * 2 + t[3] for t in vrows])}
     return {
+        "visitors": visitors, "window": WINDOW,
         "brand": {"name": c["name"], "business_ids": biz, "labels": c.get("labels") or {}},
         "weeks": weeks, "days": days, "mature_days": MATURE_DAYS,
         "baseline": {"roas": round(rev / tot, 4), "ncroas": round(nc / tot, 4)},
         "generated_at": datetime.now(timezone.utc).isoformat(), "period": {"start": start_s, "end": end_s},
         "source": "triple-whale-sql-api", "shop": c["shop"], "has_nc": True,
-        "attribution": {"primary": "Meta-reported, via Triple Whale",
-                        "secondary": "New-customer and new-visitor figures are Triple Whale's numbers for these Meta ads",
-                        "window": "Meta account setting"},
+        "attribution": {"primary": f"Triple Whale, Triple Attribution, {WINDOW.replace('_', ' ')} window (as on its Attribution page)",
+                        "secondary": "Meta-reported revenue and purchases are shown alongside as Meta ROAS",
+                        "window": WINDOW},
         "ad_accounts": sorted(k for k, v in accounts.items() if v > 0),
         "account_spend": {k: round(v, 2) for k, v in accounts.items() if v > 0},
         "scope_note": (f"Meta only: every ad that spent in {c['name']}'s {sum(1 for v in accounts.values() if v > 0)} Meta ad account(s), {start_s} → {end_s}, "
                        f"rolled up to {len(out):,} creatives (copies and renamed ads of the same video count as one). "
-                       f"{named / tot:.0%} of spend follows the naming convention; the rest shows as (untagged). Spend, revenue, purchases, "
-                       f"impressions and clicks are Meta-reported. New-customer and new-visitor figures are Triple Whale's for the same ads. "
+                       f"Spend, impressions and clicks are Meta's. Revenue, purchases, ROAS, CPA and every new-customer figure are Triple Whale's "
+                       f"(Triple Attribution, {WINDOW.replace('_', ' ')} window, the same as its Attribution page); Meta ROAS is what Meta reports. "
+                       f"New-visitor % counts distinct people, exactly as Triple Whale does, for whatever ads and dates are in view. "
                        f"Launch date is the ad's first spend day. Win rates count creatives launched in the window and at least {MATURE_DAYS} days old."),
         "ad_count": len(out), "ads": out,
         "attr": {"campaigns": [v[1:] for v in sorted(camps.values())], "adsets": [v[1:] for v in sorted(sets.values())],
                  "ads": attr_ads, "has_funnel": False, "has_budgets": False, "meta_api": False,
-                 "tw_label": "Triple Whale pixel, Triple Attribution, 7-day", "note": "Meta-reported numbers come through Triple Whale.",
+                 "tw_label": f"Triple Whale pixel, Triple Attribution, {WINDOW.replace('_', ' ')}", "note": "Meta-reported numbers come through Triple Whale.",
                  "fields": ["spend", "meta_rev", "meta_conv", "px_rev", "px_orders", "imps", "clk", "nc_rev", "nc_orders", "lpv", "view", "atc", "ic", "nv", "vis"]},
     }
 
@@ -351,6 +465,11 @@ def names(c, key, end, limit):
 def main():
     load_env()
     c = config()
+    global WINDOW, META
+    w = c.get("attribution_window") or WINDOW
+    if not re.fullmatch(r"\d+_days?|lifetime", w):
+        sys.exit(f"bad attribution_window {w!r}")
+    WINDOW, META = w, META.replace("'1_day'", f"'{w}'")
     key = os.environ.get("TW_API_KEY")
     if not key:
         sys.exit("TW_API_KEY is not set")
@@ -370,10 +489,10 @@ def main():
     hide = lambda t: t.replace(c["shop"], "***").replace(c["name"], "***") if public else t
     print(f"== {start} -> {end}" if public else f"== {c['name']} ({c['shop']}) {start} -> {end}", flush=True)
     try:
-        daily, ads, first = pull(c, key, start, end)
+        daily, ads, first, vis = pull(c, key, start, end)
         if not daily or not ads:
             raise RuntimeError("no Meta rows")
-        m = build(c, daily, ads, first, start, end)
+        m = build(c, daily, ads, first, start, end, vis)
         (out / "latest.json").write_text(json.dumps(m, separators=(",", ":"), default=str))
         s = sum(a["metrics"]["spend"] for a in m["ads"])
         cov = {k: sum(a["metrics"]["spend"] for a in m["ads"] if a.get(k)) / s for k in ("concept", "angle", "format", "strategist", "product", "landing_page")}

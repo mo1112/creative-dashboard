@@ -1,3 +1,4 @@
+import { countVisitors, entriesForCreatives, hasVisitors } from "./visitors.js";
 // Aggregates ad-level Triple Whale rows into the shapes the dashboard tabs
 // need. The raw data ships as one row per unique creative with parsed
 // dimensions + metrics. Every view derives from aggregating across the ad
@@ -60,23 +61,35 @@ export function aggregate(ads) {
       a.nc_rev += m.nc_rev || 0;
       a.new_visitors += m.new_visitors || 0;
       a.visitors += m.visitors || 0;
+      a.meta_rev += m.meta_rev || 0;
+      a.meta_txns += m.meta_txns || 0;
       a.count += 1;
       return a;
     },
     { spend: 0, rev: 0, txns: 0, impressions: 0, clicks: 0,
       pixel_rev: 0, pixel_txns: 0, nc_txns: 0, nc_rev: 0,
-      new_visitors: 0, visitors: 0, count: 0 }
+      new_visitors: 0, visitors: 0, meta_rev: 0, meta_txns: 0, count: 0 }
   );
+  // Visitors are distinct people across all these creatives over their window (never a sum).
+  // Every ad in one list must share one date window. A mixed list has no single right answer, so
+  // show no visitor figure rather than a wrong one.
+  if (hasVisitors() && ads.length) {
+    const w = ads[0]._win || [null, null];
+    const mixed = ads.some((a) => { const x = a._win || [null, null]; return x[0] !== w[0] || x[1] !== w[1]; });
+    if (mixed) { console.error("aggregate(): ads from different date windows"); tot.new_visitors = null; tot.visitors = null; }
+    else { const c = countVisitors(entriesForCreatives(ads, false), w[0], w[1]); tot.new_visitors = c.nv; tot.visitors = c.vis; }
+  } else if (!hasVisitors()) { tot.new_visitors = null; tot.visitors = null; }
   return {
     ...tot,
     roas: tot.spend ? tot.rev / tot.spend : 0,
     pixel_roas: tot.spend ? tot.pixel_rev / tot.spend : 0,
+    meta_roas: tot.spend ? tot.meta_rev / tot.spend : 0,
     ncroas: tot.spend ? tot.nc_rev / tot.spend : null,
     nccpa: tot.nc_txns ? tot.spend / tot.nc_txns : null,
     cpm: tot.impressions ? (tot.spend / tot.impressions) * 1000 : 0,
     cpc: tot.clicks ? tot.spend / tot.clicks : null,
     ctr: tot.impressions ? (tot.clicks / tot.impressions) * 100 : null,
-    // Purchases per outbound click.
+    // Purchases per click.
     cvr: tot.clicks ? (tot.txns / tot.clicks) * 100 : null,
     cpa: tot.txns ? tot.spend / tot.txns : null,
     aov: tot.txns ? tot.rev / tot.txns : null,
@@ -150,9 +163,17 @@ export function consolidate(ads) {
     const sum = (k) => vs.reduce((t, v) => t + (v.metrics[k] || 0), 0);
     const spend = sum("spend"), rev = sum("rev"), nc = sum("nc_rev"), ncT = sum("nc_txns");
     const first = vs.filter((v) => v.date).sort((x, y) => (x.date < y.date ? -1 : 1))[0] || top;
-    out.push({ ...top, variants: vs, date: first.date, carry_over: !!first.carry_over, mature: first.mature,
-      metrics: { ...top.metrics, spend, rev, nc_rev: nc, nc_txns: ncT, txns: sum("txns"),
-        roas: spend ? rev / spend : 0, ncroas: spend ? nc / spend : null, nccpa: ncT ? spend / ncT : null } });
+    // Merge every variant: all their ad ids, and every metric that adds up. Visitors are left to
+    // aggregate(), which counts distinct people from the merged ids.
+    const ids = [...new Set(vs.flatMap((v) => v.meta_ad_ids || []))];
+    const txns = sum("txns"), clicks = sum("clicks"), imps = sum("impressions"), mrev = sum("meta_rev");
+    out.push({ ...top, meta_ad_ids: ids, variants: vs, date: first.date, carry_over: !!first.carry_over, mature: first.mature,
+      metrics: { ...top.metrics, spend, rev, nc_rev: nc, nc_txns: ncT, txns, pixel_rev: rev, pixel_txns: txns,
+        clicks, impressions: imps, outbound_clicks: sum("outbound_clicks"), meta_rev: mrev, meta_txns: sum("meta_txns"),
+        new_visitors: null, visitors: null, pct_new_visitors: null,
+        roas: spend ? rev / spend : 0, meta_roas: spend ? mrev / spend : 0, ncroas: spend ? nc / spend : null, nccpa: ncT ? spend / ncT : null,
+        cpa: txns ? spend / txns : null, aov: txns ? rev / txns : null, cpc: clicks ? spend / clicks : null,
+        ctr: imps ? (clicks / imps) * 100 : null, cvr: clicks ? (txns / clicks) * 100 : null } });
   }
   return out;
 }
@@ -224,6 +245,7 @@ export function toBreakdownRows(groups) {
       revenue: g.rev,
       roas: g.roas,
       ncroas: g.ncroas,
+      meta_roas: g.meta_roas,
       nc_revenue: g.nc_rev,
       nccpa: g.nccpa,
       pct_new: g.pct_new,

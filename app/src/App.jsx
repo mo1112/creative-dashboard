@@ -1,8 +1,9 @@
 import DailyView, { dailyRows } from "./Daily.jsx";
 import SpendMix from "./SpendMix.jsx";
 import NvpLedger from "./NvpLedger.jsx";
-import Attribution from "./Attribution.jsx";
+import Attribution, { CreativeTagStrip } from "./Attribution.jsx";
 import { openExternal, adsManagerUrl, setBrand } from "./links.js";
+import { initVisitors, countVisitors, entriesForAds, hasVisitors } from "./visitors.js";
 import AdPreview, { PlayBadge, playable } from "./AdPreview.jsx";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -22,7 +23,7 @@ const fmtPct = (n) => n == null ? "—" : `${Number(n).toFixed(1)}%`;
 const MAX_AN_RULES = 8;
 const DEPTH_BG = ["transparent", "#F9FAFB", "#F3F4F6", "#F3F4F6", "#E5E7EB"];
 const depthBg = (d) => DEPTH_BG[Math.min(d, DEPTH_BG.length - 1)];
-const TABS = ["Overview", "Attribution", "Win Rate", "Angles", "Sub-Angles", "Concepts", "ICP", "Formats", "Mechanisms", "NVP Buckets", "Breakdowns", "Analysis", "Data Clean Up"];
+const TABS = ["Overview", "Attribution", "Win Rate", "Angles", "Triggers", "Concepts", "ICP", "Formats", "Mechanisms", "NVP Buckets", "Breakdowns", "Analysis", "Data Clean Up"];
 const THRESHOLDS = ["$1K", "$5K", "$15K", "$25K", "$50K", "$100K", "$150K+"];
 
 // Coloured relative to the account baseline (set from the manifest), so the
@@ -136,31 +137,17 @@ function periodAds(ads, days, startYy, endYy) {
   const iso = (yy) => (yy ? `20${yy.slice(0, 2)}-${yy.slice(2, 4)}-${yy.slice(4, 6)}` : null);
   const s = iso(startYy), e = iso(endYy);
   const lo = s ? days.findIndex(d => d >= s) : 0;
-  let hi = e ? days.length - 1 - [...days].reverse().findIndex(d => d <= e) : days.length - 1;
+  const hiRev = e ? [...days].reverse().findIndex(d => d <= e) : 0;
+  if (hiRev < 0) return []; // the range ends before the data starts
+  const hi = days.length - 1 - hiRev;
   if (lo < 0 || hi < lo) return [];
   const out = [];
   for (const a of ads) {
-    const t = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-    for (const r of a.dd || []) {
-      if (r[0] < lo || r[0] > hi) continue;
-      for (let j = 0; j < 9; j++) t[j] += r[j + 1];
-    }
-    const [spend, rev, txns, nc_rev, nc_txns, nv, vis, imps, clicks] = t;
+    const m = metricsInWindow(a, lo, hi);
     // Keep creatives with any activity in the range (late new-customer revenue or visits
     // can land on days without spend).
-    if (spend <= 0 && rev <= 0 && nc_rev <= 0 && txns <= 0 && nc_txns <= 0 && vis <= 0 && clicks <= 0 && imps <= 0) continue;
-    const m = {
-      ...a.metrics, spend, rev, txns, pixel_rev: rev, pixel_txns: txns, nc_rev, nc_txns,
-      new_visitors: nv, visitors: vis, impressions: imps, clicks,
-      roas: spend ? rev / spend : 0, pixel_roas: spend ? rev / spend : 0,
-      ncroas: spend ? nc_rev / spend : null, nccpa: nc_txns ? spend / nc_txns : null,
-      pct_new: txns ? (nc_txns / txns) * 100 : null, pct_new_visitors: vis ? (nv / vis) * 100 : null,
-      aov: txns ? rev / txns : null, cpa: txns ? spend / txns : null,
-      cpm: imps ? (spend / imps) * 1000 : 0, cpc: clicks ? spend / clicks : null,
-      ctr: imps ? (clicks / imps) * 100 : null, cvr: clicks ? (txns / clicks) * 100 : null,
-    };
-    // Weekly rows trimmed to the same range, rebuilt from daily data.
-    out.push({ ...a, metrics: m });
+    if (m.spend <= 0 && m.rev <= 0 && m.nc_rev <= 0 && m.txns <= 0 && m.nc_txns <= 0 && m.visitors <= 0 && m.clicks <= 0 && m.impressions <= 0 && !m.meta_rev) continue;
+    out.push({ ...a, metrics: m, _win: [lo, hi] });
   }
   return out;
 }
@@ -215,16 +202,22 @@ const DRILL_WINDOWS = [
 // Rebuild one creative's metrics from its daily rows, for an arbitrary window.
 // a.dd rows are [dayIdx, spend, rev, orders, nc_rev, nc_orders, new_visitors,
 // visitors, impressions, clicks], so any window is exact rather than prorated.
+// Rows: [day, spend, rev, orders, nc_rev, nc_orders, nv, vis, imps, clicks, meta_rev, meta_orders, outbound].
+// Visitors are distinct people over the whole window (visitors.js), not a sum of daily counts.
 function metricsInWindow(a, lo, hi) {
-  const t = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   for (const r of a.dd || []) {
     if (r[0] < lo || r[0] > hi) continue;
-    for (let j = 0; j < 9; j++) t[j] += r[j + 1] || 0;
+    for (let j = 0; j < 12; j++) t[j] += r[j + 1] || 0;
   }
-  const [spend, rev, txns, nc_rev, nc_txns, nv, vis, imps, clicks] = t;
+  let [spend, rev, txns, nc_rev, nc_txns, nv, vis, imps, clicks, meta_rev, meta_txns, oclk] = t;
+  // Without visitor rows, daily unique counts cannot be added up, so show nothing rather than a wrong %.
+  if (hasVisitors()) { const c = countVisitors(entriesForAds(a.meta_ad_ids), lo, hi); nv = c.nv; vis = c.vis; }
+  else { nv = null; vis = null; }
   return {
     ...a.metrics, spend, rev, txns, pixel_rev: rev, pixel_txns: txns, nc_rev, nc_txns,
-    new_visitors: nv, visitors: vis, impressions: imps, clicks,
+    new_visitors: nv, visitors: vis, impressions: imps, clicks, outbound_clicks: oclk,
+    meta_rev, meta_txns, meta_roas: spend ? meta_rev / spend : 0,
     roas: spend ? rev / spend : 0, pixel_roas: spend ? rev / spend : 0,
     ncroas: spend ? nc_rev / spend : null, nccpa: nc_txns ? spend / nc_txns : null,
     pct_new: txns ? (nc_txns / txns) * 100 : null, pct_new_visitors: vis ? (nv / vis) * 100 : null,
@@ -261,7 +254,7 @@ function AdListModal({ open, title, subtitle, ads, onClose, days, range, initial
     if (!ads) return [];
     if (win === "range" || !bounds || !days?.length) return ads;
     return ads
-      .map(a => ({ ...a, metrics: metricsInWindow(a, bounds.lo, bounds.hi) }))
+      .map(a => ({ ...a, metrics: metricsInWindow(a, bounds.lo, bounds.hi), _win: [bounds.lo, bounds.hi] }))
       .filter(a => {
         const m = a.metrics;
         return m.spend > 0 || m.rev > 0 || m.nc_rev > 0 || m.txns > 0 || m.clicks > 0 || m.impressions > 0;
@@ -368,7 +361,8 @@ function AdListModal({ open, title, subtitle, ads, onClose, days, range, initial
                 {win === "range" ? " (the calendar range at the top)" : " (this panel's own window)"}. Newest day first.
                 {focus && <> · <span style={{ color: "#1F5FD0", cursor: "pointer", fontWeight: 600 }} onClick={() => setFocus(null)}>back to ads</span></>}
               </p>
-              <DailyView ads={focus ? [focus] : viewAds} days={days} start={winStart} end={winEnd} roasLabel="Meta ROAS" hasNc={HAS_NC} windowPicker={false} />
+              {focus && <CreativeTagStrip c={focus} />}
+              <DailyView ads={focus ? [focus] : viewAds} days={days} start={winStart} end={winEnd} roasLabel="ROAS" hasNc={HAS_NC} windowPicker={false} />
             </div>
           ) : (<>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
@@ -381,7 +375,7 @@ function AdListModal({ open, title, subtitle, ads, onClose, days, range, initial
                 <SortHeader label="ROAS" col="roas" sort={sort} setSort={setSort} />
                 {HAS_NC && <SortHeader label="NC CPA" col="nccpa" sort={sort} setSort={setSort} />}
                 {HAS_NV && <SortHeader label="% New Visitors" col="pct_new_visitors" sort={sort} setSort={setSort} />}
-                <SortHeader label="Outbound clicks" col="clicks" sort={sort} setSort={setSort} />
+                <SortHeader label="Clicks" col="clicks" sort={sort} setSort={setSort} />
                 <SortHeader label="Txns" col="txns" sort={sort} setSort={setSort} />
                 <SortHeader label="CVR" col="cvr" sort={sort} setSort={setSort} />
                 <SortHeader label="CTR" col="ctr" sort={sort} setSort={setSort} />
@@ -490,7 +484,8 @@ function BreakdownTable({ rows, nameLabel = "Name", onRowClick, dim }) {
     { key: "creatives", label: "Ads" },
     { key: "spend", label: "Spend" },
     { key: "revenue", label: "Revenue" },
-    { key: "roas", label: HAS_NC ? "Meta ROAS" : "ROAS" },
+    { key: "roas", label: "ROAS" },
+    { key: "meta_roas", label: "Meta ROAS" },
     ...(HAS_NC ? [{ key: "ncroas", label: "NCROAS" }] : []),
     ...(HAS_NV ? [{ key: "pct_new_visitors", label: "% New Visitors" }] : []),
     { key: "purchases", label: "Orders" },
@@ -523,6 +518,7 @@ function BreakdownTable({ rows, nameLabel = "Name", onRowClick, dim }) {
             <td style={{ ...td, textAlign: "right", fontWeight: 500 }}>{fmt(r.spend)}<Delta cur={r.spend} prev={r._p === "new" ? "new" : r._p?.spend} /></td>
             <td style={{ ...td, textAlign: "right" }}>{fmt(r.revenue)}<Delta cur={r.revenue} prev={r._p === "new" ? "new" : r._p?.revenue} /></td>
             <td style={{ ...td, textAlign: "right" }}><RoasBadge roas={r.roas} /><Delta cur={r.roas} prev={r._p === "new" ? "new" : r._p?.roas} /></td>
+            <td style={{ ...td, textAlign: "right", color: "#6B7280" }}>{r.meta_roas == null ? "—" : `${r.meta_roas.toFixed(2)}x`}</td>
             {HAS_NC && <td style={{ ...td, textAlign: "right" }}><RoasBadge roas={r.ncroas} base="ncroas" /><Delta cur={r.ncroas} prev={r._p === "new" ? "new" : r._p?.ncroas} /></td>}
             {HAS_NV && <td style={{ ...td, textAlign: "right" }}>{fmtPct(r.pct_new_visitors)}</td>}
             <td style={{ ...td, textAlign: "right", color: "#6B7280" }}>{fmtNum(r.purchases)}</td>
@@ -734,6 +730,10 @@ export default function Dashboard() {
   const [dateStart, setDateStart] = useState(null);
   const [dateMode, setDateMode] = useState("activity");
   const [dateEnd, setDateEnd] = useState(null);
+  // Product filter (applies to every tab). Remembered per browser.
+  const [productSel, setProductSel] = useState(() => { try { return localStorage.getItem("cb_product") || "All"; } catch { return "All"; } });
+  useEffect(() => { try { localStorage.setItem("cb_product", productSel); } catch {} }, [productSel]);
+  const byProduct = (list) => (productSel === "All" ? list : list.filter(a => a.product === productSel));
 
   // Global modal state (shared across tabs)
   const [modalState, setModalState] = useState({ open: false, title: "", subtitle: "", ads: [] });
@@ -786,7 +786,8 @@ export default function Dashboard() {
   const ads = useMemo(() => {
     // Baseline must be in place before any memo below derives badges / efficient wins.
     setBaseline(manifest?.baseline);
-    let raw = manifest?.ads ?? [];
+    initVisitors(manifest);
+    let raw = byProduct(manifest?.ads ?? []);
     if ((dateStart || dateEnd) && canActivity && dateMode === "activity") {
       raw = periodAds(raw, manifest.days, dateStart, dateEnd);
     } else if (dateStart || dateEnd) {
@@ -805,19 +806,34 @@ export default function Dashboard() {
       }
       return copy;
     });
-  }, [manifest, mappings, dateStart, dateEnd, dateMode, canActivity]);
+  }, [manifest, mappings, dateStart, dateEnd, dateMode, canActivity, productSel]);
 
   const totals = useMemo(() => aggregate(ads), [ads]);
+  // The Daily panel and the NVP ledger pick their own windows, so in activity mode they get every
+  // creative (product-filtered, not date-filtered) and cut the days themselves. In launch mode they
+  // keep the launch cohort.
+  const panelAds = useMemo(() => {
+    initVisitors(manifest);
+    if (!(canActivity && dateMode === "activity")) return ads;
+    const raw = byProduct(manifest?.ads ?? []);
+    return !Object.keys(mappings).length ? raw : raw.map(a => { const c = { ...a }; for (const [dim, map] of Object.entries(mappings)) if (c[dim] != null && map[c[dim]]) c[dim] = map[c[dim]]; return c; });
+  }, [ads, manifest, mappings, dateMode, canActivity, productSel]);
   const mapAds = (raw) => (!Object.keys(mappings).length ? raw : raw.map(a => { const c = { ...a }; for (const [dim, map] of Object.entries(mappings)) if (c[dim] != null && map[c[dim]]) c[dim] = map[c[dim]]; return c; }));
+  // Every creative with its tags (Data Clean Up merges applied), for the tag strip in the Attribution by-day popup.
+  const tagAds = useMemo(() => mapAds(manifest?.ads ?? []), [manifest, mappings]);
   const prevRange = () => {
     const s0 = toD(dateStart), e0 = toD(dateEnd); const len = Math.round((e0 - s0) / 864e5) + 1;
     const pe = addDays(s0, -1), ps = addDays(pe, -(len - 1));
-    return { ps, pe, label: `${ps.toISOString().slice(0, 10)} → ${pe.toISOString().slice(0, 10)}` };
+    // A previous period that starts before the data does would be shorter than this one: no comparison then.
+    const first = (manifest?.days || [])[0];
+    const full = !first || ps.toISOString().slice(0, 10) >= first;
+    return { ps, pe, full, label: `${ps.toISOString().slice(0, 10)} → ${pe.toISOString().slice(0, 10)}` };
   };
   const cmp = useMemo(() => {
     if (!(compare === "prev" && canActivity && dateMode === "activity" && dateStart && dateEnd)) return null;
-    const { ps, pe, label } = prevRange();
-    const raw = mapAds(periodAds(manifest.ads, manifest.days, toYy(ps), toYy(pe)));
+    const { ps, pe, label, full } = prevRange();
+    if (!full) return null;
+    const raw = mapAds(periodAds(byProduct(manifest.ads), manifest.days, toYy(ps), toYy(pe)));
     return { ads: raw, totals: aggregate(raw), label };
   }, [compare, canActivity, dateMode, dateStart, dateEnd, manifest, mappings]);
   const monthlyData = useMemo(() => monthly(ads), [ads]);
@@ -831,7 +847,7 @@ export default function Dashboard() {
     ? weeklyFromDaily(ads, manifest.days, wkRange[0], wkRange[1], wkDim, 6)
     : weekly(ads, manifest?.weeks, wkDim, 6)), [ads, manifest, canActivity, wkDim, wkRange[0], wkRange[1]]);
   // Win rates are launch-cohort metrics, so the activity-date filter doesn't apply.
-  const wrAds = useMemo(() => (dateMode === "activity" && canActivity ? (manifest?.ads ?? []) : ads), [ads, manifest, dateMode, canActivity]);
+  const wrAds = useMemo(() => (dateMode === "activity" && canActivity ? byProduct(manifest?.ads ?? []) : ads), [ads, manifest, dateMode, canActivity, productSel]);
   const wrData = useMemo(() => winRate(wrAds, wrFormat, wrStrategist), [wrAds, wrFormat, wrStrategist]);
   const strategistList = useMemo(
     () => Array.from(new Set(ads.map(a => a.strategist).filter(Boolean))).sort(),
@@ -893,8 +909,9 @@ export default function Dashboard() {
   // Previous period grouped along the Analysis dimensions (Tendency toggle).
   const prevInfo = useMemo(() => {
     if (!(canActivity && dateMode === "activity" && dateStart && dateEnd)) return null;
-    const { ps, pe, label } = prevRange();
-    let raw = mapAds(periodAds(manifest.ads, manifest.days, toYy(ps), toYy(pe)));
+    const { ps, pe, label, full } = prevRange();
+    if (!full) return null;
+    let raw = mapAds(periodAds(byProduct(manifest.ads), manifest.days, toYy(ps), toYy(pe)));
     raw = raw.filter(a => {
       for (const rule of anRules) { if (!rule.dim || rule.values.size === 0) continue; if (!rule.values.has(a[rule.dim] ?? "(untagged)")) return false; }
       for (const [dim, ex] of Object.entries(anExclusions)) { if (ex.size && ex.has(a[dim] ?? "(untagged)")) return false; }
@@ -1070,8 +1087,10 @@ export default function Dashboard() {
   const fromMaster = (manifest.source || "").startsWith("master-workbook");
 
   const ALL_DIMS_LABELS = {
-    angle: "Angle", sub_angle: "Sub-Angle", concept: "Concept", icp: "ICP",
-    script: "Script / Hook", format: "Format", mechanism: "Mechanism", awareness_stage: "Awareness Stage",
+    // Field names as on the ClickUp cards (Trigger was "Sub-Angle", Structure was "Script / Hook").
+    angle: "Angle", sub_angle: "Trigger", concept: "Concept", icp: "ICP",
+    script: "Structure", format: "Format", mechanism: "Mechanism", awareness_stage: "Awareness",
+    adset_label: "Ad Set Name", task_id: "Task ID",
     product: "Product", creative_no: "Ad Number", buying_type: "Buying Type",
     batch: "Batch", attribution_window: "Attribution Window", geo: "Geo",
     strategist: "Strategist", editor: "Editor", hook: "Hook", funnel: "Funnel Stage",
@@ -1080,7 +1099,7 @@ export default function Dashboard() {
   };
   Object.assign(ALL_DIMS_LABELS, { landing_page: "Landing Page" }, manifest.brand?.labels || {});
   for (const k of Object.keys(ALL_DIMS_LABELS)) if (!(manifest.ads || []).some(a => a[k])) delete ALL_DIMS_LABELS[k];
-  const TAB_DIM = { Angles: "angle", "Sub-Angles": "sub_angle", Concepts: "concept", ICP: "icp", Formats: "format", Mechanisms: "mechanism" };
+  const TAB_DIM = { Angles: "angle", Triggers: "sub_angle", Concepts: "concept", ICP: "icp", Formats: "format", Mechanisms: "mechanism" };
   const visibleTabs = TABS.filter(t => !TAB_DIM[t] || ALL_DIMS_LABELS[TAB_DIM[t]]);
   const tabLabel = (t) => (t === "ICP" ? ALL_DIMS_LABELS.icp || t : t);
 
@@ -1088,6 +1107,7 @@ export default function Dashboard() {
     spend: { label: "Spend", fmt },
     rev: { label: "Revenue", fmt },
     roas: { label: "ROAS", fmt: v => v == null ? "—" : `${v.toFixed(2)}x` },
+    meta_roas: { label: "Meta ROAS", fmt: v => v == null ? "—" : `${v.toFixed(2)}x` },
     ...(HAS_NC ? {
       ncroas: { label: "NCROAS", fmt: v => v == null ? "—" : `${v.toFixed(2)}x` },
       nc_rev: { label: "NC Revenue", fmt },
@@ -1140,6 +1160,23 @@ export default function Dashboard() {
           </details>
         )}
 
+        {(() => {
+          // Products come from the (encrypted) data, biggest spend first; no product names live in the code.
+          const sp = new Map();
+          for (const a of manifest.ads || []) if (a.product && a.product !== "Statics") sp.set(a.product, (sp.get(a.product) || 0) + (a.metrics?.spend || 0));
+          const opts = [...sp.entries()].sort((x, y) => y[1] - x[1]).map(([p]) => p);
+          if (!opts.length) return null;
+          const btn = (on) => ({ padding: "4px 10px", border: "none", borderRadius: 5, cursor: "pointer", fontSize: 11, fontWeight: 600, background: on ? "#171512" : "transparent", color: on ? "#fff" : "#6B7280" });
+          return (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: "#6B7280", textTransform: "uppercase", letterSpacing: 0.3 }}>Product</span>
+              <div style={{ display: "flex", gap: 3, background: "#F3F4F6", borderRadius: 7, padding: 2, flexWrap: "wrap" }}>
+                {["All", ...opts].map(p => <button key={p} onClick={() => setProductSel(p)} style={btn(productSel === p)}>{p === "All" ? "All products" : p}</button>)}
+              </div>
+              <span style={{ fontSize: 10, color: "#9CA3AF" }}>Every tab follows this. The product is the one the ad's landing page sells (the video's label where the page doesn't say).</span>
+            </div>
+          );
+        })()}
         <DateRangePicker
           mode={dateMode}
           setMode={setDateMode}
@@ -1169,8 +1206,9 @@ export default function Dashboard() {
             <div style={{ display: "grid", gridTemplateColumns: `repeat(${HAS_NC && HAS_NV ? 6 : 5}, 1fr)`, gap: 12, marginBottom: 20 }}>
               {[
                 { label: "Total Spend", value: fmt(totals.spend), sub: "channel-reported", k: "spend" },
-                { label: HAS_NC ? "Meta Revenue" : "Revenue", value: fmt(totals.rev), sub: `${fmtNum(totals.txns)} orders`, k: "rev" },
-                { label: HAS_NC ? "Meta ROAS" : "ROAS", value: `${totals.roas.toFixed(2)}x`, sub: HAS_NC ? "Meta revenue / spend" : "Meta-attributed rev / spend", k: "roas" },
+                { label: "Revenue", value: fmt(totals.rev), sub: `${fmtNum(totals.txns)} orders`, k: "rev" },
+                { label: "ROAS", value: `${totals.roas.toFixed(2)}x`, sub: `Triple Whale revenue / spend (Triple Attribution, ${(manifest.window || "1_day").replace("_", " ")})`, k: "roas" },
+                { label: "Meta ROAS", value: `${(totals.meta_roas ?? 0).toFixed(2)}x`, sub: "What Meta reports / spend", k: "meta_roas" },
                 ...(HAS_NC ? [
                   { label: "NCROAS", value: `${(totals.ncroas ?? 0).toFixed(2)}x`, sub: `NC rev ${fmt(totals.nc_rev)}`, k: "ncroas" },
                   { label: "% New Cust.", value: fmtPct(totals.pct_new), sub: `${fmtNum(totals.nc_txns)} NC orders`, k: "pct_new" },
@@ -1195,7 +1233,7 @@ export default function Dashboard() {
             {canActivity && (
               <div style={{ background: "#fff", borderRadius: 10, padding: 20, border: "1px solid #E5E7EB", marginBottom: 20 }}>
                 <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 10px", color: "#1F2937" }}>Daily metrics <span style={{ fontWeight: 400, fontSize: 11, color: "#9CA3AF" }}>· every creative in view, day by day for the calendar range · tick metrics to plot them</span></h3>
-                <DailyView ads={ads} days={manifest.days} start={isoOf(dateStart)} end={isoOf(dateEnd)} roasLabel="Meta ROAS" hasNc={HAS_NC} />
+                <DailyView ads={panelAds} days={manifest.days} start={isoOf(dateStart)} end={isoOf(dateEnd)} roasLabel="ROAS" hasNc={HAS_NC} />
               </div>
             )}
 
@@ -1212,7 +1250,7 @@ export default function Dashboard() {
                     <Legend wrapperStyle={{ fontSize: 11 }} />
                     <Bar yAxisId="left" dataKey="spend" fill="#93c5fd" name="Spend" radius={[3, 3, 0, 0]} />
                     <Bar yAxisId="left" dataKey="rev" fill="#86efac" name="Revenue" radius={[3, 3, 0, 0]} />
-                    <Line yAxisId="right" dataKey="roas" stroke="#f97316" strokeWidth={2.5} dot={{ r: 3 }} name={HAS_NC ? "Meta ROAS" : "ROAS"} />
+                    <Line yAxisId="right" dataKey="roas" stroke="#f97316" strokeWidth={2.5} dot={{ r: 3 }} name="ROAS" />
                     {HAS_NC && <Line yAxisId="right" dataKey="ncroas" stroke="#0ea5e9" strokeWidth={2} dot={{ r: 3 }} name="NCROAS" />}
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -1256,7 +1294,7 @@ export default function Dashboard() {
                   <Legend wrapperStyle={{ fontSize: 11 }} />
                   <Bar yAxisId="left" dataKey="spend" fill="#93c5fd" name="Spend" radius={[3, 3, 0, 0]} />
                   <Bar yAxisId="left" dataKey="revenue" fill="#86efac" name="Revenue" radius={[3, 3, 0, 0]} />
-                  <Line yAxisId="right" dataKey="roas" stroke="#f97316" strokeWidth={2.5} dot={{ r: 4 }} name={HAS_NC ? "Meta ROAS" : "ROAS"} />
+                  <Line yAxisId="right" dataKey="roas" stroke="#f97316" strokeWidth={2.5} dot={{ r: 4 }} name="ROAS" />
                   {HAS_NC && <Line yAxisId="right" dataKey="ncroas" stroke="#0ea5e9" strokeWidth={2} dot={{ r: 3 }} name="NCROAS" />}
                 </ComposedChart>
               </ResponsiveContainer>
@@ -1279,7 +1317,7 @@ export default function Dashboard() {
         )}
 
         {tab === "Attribution" && (
-          <Attribution attr={manifest.attr} days={manifest.days || []} start={isoOf(dateStart)} end={isoOf(dateEnd)} />
+          <Attribution attr={manifest.attr} tagAds={tagAds} days={manifest.days || []} start={isoOf(dateStart)} end={isoOf(dateEnd)} />
         )}
 
         {tab === "Win Rate" && (
@@ -1385,7 +1423,7 @@ export default function Dashboard() {
 
         {tab === "NVP Buckets" && (
           canActivity ? (
-            <NvpLedger ads={manifest.ads} days={manifest.days} baselineNc={BASELINE.ncroas} roasLabel="Meta ROAS" />
+            <NvpLedger ads={panelAds} days={manifest.days} start={isoOf(dateStart)} end={isoOf(dateEnd)} baselineNc={BASELINE.ncroas} roasLabel="ROAS" />
           ) : <p style={{ color: "#6B7280" }}>Needs daily data — available after the next refresh.</p>
         )}
 
@@ -1395,10 +1433,10 @@ export default function Dashboard() {
             <BreakdownTable rows={angles} nameLabel="Angle" dim="angle" onRowClick={r => openModal(`Angle: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
           </div>
         )}
-        {tab === "Sub-Angles" && (
+        {tab === "Triggers" && (
           <div style={{ background: "#fff", borderRadius: 10, padding: 16, border: "1px solid #E5E7EB", overflowX: "auto" }}>
-            <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 12px", color: "#1F2937" }}>Sub-Angle Performance ({subAngles.length} sub-angles) · <span style={{ fontWeight: 400, color: "#9CA3AF" }}>click a row to drill into creatives</span></h3>
-            <BreakdownTable rows={subAngles} nameLabel="Sub-Angle" dim="sub_angle" onRowClick={r => openModal(`Sub-angle: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
+            <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 12px", color: "#1F2937" }}>Trigger Performance ({subAngles.length} triggers) · <span style={{ fontWeight: 400, color: "#9CA3AF" }}>click a row to drill into creatives</span></h3>
+            <BreakdownTable rows={subAngles} nameLabel="Trigger" dim="sub_angle" onRowClick={r => openModal(`Trigger: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
           </div>
         )}
         {tab === "Formats" && (
@@ -2087,7 +2125,7 @@ function TreeTable({ nodes, dimLabels, onLeafClick, onDaily, tendency, prevMap, 
 // -------- Analysis tab with row-based rule picker + tree table --------
 // Built-in starting points for the Analysis tab (definition-sheet hierarchy first).
 const BUILTIN_VIEWS = [
-  { name: "Angle › Sub-Angle › Concept", v: { r: [["angle", []], ["sub_angle", []], ["concept", []]], m: "spend" } },
+  { name: "Angle › Trigger › Concept", v: { r: [["angle", []], ["sub_angle", []], ["concept", []]], m: "spend" } },
   { name: "Angle › Format", v: { r: [["angle", []], ["format", []]], m: "spend" } },
   { name: "Strategist › Angle › Format", v: { r: [["strategist", []], ["angle", []], ["format", []]], m: "spend" } },
   { name: "Format › Awareness", v: { r: [["format", []], ["awareness_stage", []]], m: "spend" } },

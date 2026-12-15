@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, CartesianGrid } from "recharts";
+import { countVisitors, entriesForCreatives, hasVisitors } from "./visitors.js";
 
 // Day-by-day performance for any set of creatives, inside the date range the
 // calendar has selected. Reads the per-ad daily rows (a.dd) from the manifest:
@@ -9,7 +10,11 @@ const money = v => (v == null ? "—" : `$${Math.round(v).toLocaleString()}`);
 const x2 = v => (v == null ? "—" : `${v.toFixed(2)}x`);
 const pct = v => (v == null ? "—" : `${v.toFixed(1)}%`);
 
-export function dailyRows(ads, days, startIso, endIso) {
+// New-visitor % is counted as distinct people (see visitors.js): each day on its own, and each week,
+// month or total over the whole span, never by adding daily counts. `entries` are the visitor entries for
+// these ads (from entriesForCreatives / entriesForCampaign ...); without them, the daily rows' own counts are used.
+export function dailyRows(ads, days, startIso, endIso, entries) {
+  if (entries === undefined && hasVisitors() && ads.every(a => a.meta_ad_ids)) entries = entriesForCreatives(ads, false);
   const lo = startIso ? days.findIndex(d => d >= startIso) : 0;
   const hiRev = endIso ? [...days].reverse().findIndex(d => d <= endIso) : 0;
   const hi = hiRev < 0 ? -1 : days.length - 1 - hiRev;
@@ -23,9 +28,11 @@ export function dailyRows(ads, days, startIso, endIso) {
   }
   const out = [];
   for (let i = hi; i >= lo; i--) {
-    const [spend, rev, orders, nc_rev, nc_orders, nv, vis, imps, clicks] = t.get(i) || [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let [spend, rev, orders, nc_rev, nc_orders, nv, vis, imps, clicks] = t.get(i) || [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    if (entries !== undefined && hasVisitors()) { const c = countVisitors(entries, i, i); nv = c.nv; vis = c.vis; }
+    else if (!hasVisitors() && ads.length !== 1) { nv = null; vis = null; } // daily unique counts cannot be added
     out.push({
-      date: days[i], spend, rev, orders, nc_rev, nc_orders, imps, clicks, nv, vis,
+      _i: i, date: days[i], spend, rev, orders, nc_rev, nc_orders, imps, clicks, nv, vis,
       roas: spend ? rev / spend : null, ncroas: spend ? nc_rev / spend : null,
       cpa: orders ? spend / orders : null, cpc: clicks ? spend / clicks : null,
       ctr: imps ? (clicks / imps) * 100 : null, cpm: imps ? (spend / imps) * 1000 : null,
@@ -33,6 +40,8 @@ export function dailyRows(ads, days, startIso, endIso) {
       aov: orders ? rev / orders : null, cvr: clicks ? (orders / clicks) * 100 : null,
     });
   }
+  out._entries = entries;
+  out._lo = lo; out._hi = hi;
   return out; // newest first
 }
 
@@ -49,28 +58,34 @@ const mondayOf = (iso) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate
 // Daily rows (newest first) -> week (Mon start) or month chunks, newest first.
 export function groupRows(rows, gran) {
   if (gran === "day") return rows;
+  const exact = rows._entries !== undefined && hasVisitors();
   const m = new Map();
   for (const r of rows) {
     const k = gran === "week" ? mondayOf(r.date) : r.date.slice(0, 7);
     const t = m.get(k) || { date: k, first: r.date, last: r.date, n: 0, spend: 0, rev: 0, orders: 0, nc_rev: 0, nc_orders: 0, imps: 0, clicks: 0, nv: 0, vis: 0 };
     for (const f of ["spend", "rev", "orders", "nc_rev", "nc_orders", "imps", "clicks", "nv", "vis"]) t[f] += r[f] || 0;
     t.first = r.date < t.first ? r.date : t.first; t.last = r.date > t.last ? r.date : t.last; t.n += 1;
+    t.lo = Math.min(t.lo ?? r._i, r._i); t.hi = Math.max(t.hi ?? r._i, r._i);
     m.set(k, t);
+  }
+  for (const t of m.values()) {
+    if (exact) { const c = countVisitors(rows._entries, t.lo, t.hi); t.nv = c.nv; t.vis = c.vis; }
+    else { t.nv = null; t.vis = null; } // never a sum of daily unique visitors
   }
   return [...m.values()].sort((a, b) => (a.date < b.date ? 1 : -1)).map(derive);
 }
 
 // Metrics the chart can plot (each on its own scale, like Moby's metric picker).
 export const DAILY_METRICS = [
+  { key: "nvp", label: "% New Vis.", color: "#ca8a04", fmt: v => `${v.toFixed(1)}%` },
   { key: "roas", label: "ROAS", color: "#1F5FD0", fmt: v => `${v.toFixed(2)}x` },
   { key: "ncroas", label: "NCROAS", color: "#0ea5e9", fmt: v => `${v.toFixed(2)}x`, nc: true },
   { key: "cpa", label: "CPA", color: "#d97706", fmt: v => `$${v.toFixed(0)}` },
-  { key: "cpc", label: "CPC (outbound)", color: "#16a34a", fmt: v => `$${v.toFixed(2)}` },
-  { key: "ctr", label: "CTR (outbound)", color: "#9333ea", fmt: v => `${v.toFixed(2)}%` },
+  { key: "cpc", label: "CPC", color: "#16a34a", fmt: v => `$${v.toFixed(2)}` },
+  { key: "ctr", label: "CTR", color: "#9333ea", fmt: v => `${v.toFixed(2)}%` },
   { key: "cvr", label: "CVR", color: "#db2777", fmt: v => `${v.toFixed(2)}%` },
   { key: "cpm", label: "CPM", color: "#475569", fmt: v => `$${v.toFixed(2)}` },
   { key: "aov", label: "AOV", color: "#0d9488", fmt: v => `$${v.toFixed(0)}` },
-  { key: "nvp", label: "% New Vis.", color: "#ca8a04", fmt: v => `${v.toFixed(1)}%` },
 ];
 
 // Windows this panel can re-cut itself to, counted back from the newest day in
@@ -87,7 +102,10 @@ export const DAY_WINDOWS = [
   ["all", "All time", 0],
 ];
 
-export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", hasNc = true, showTable = true, windowPicker = true }) {
+// Spend line: its own $ scale on the left, so its shape reads against the ratio lines.
+const SPEND_COLOR = "#4D7C3A";
+
+export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", hasNc = true, showTable = true, windowPicker = true, entries }) {
   const [win, setWin] = useState("range");
   // Resolve the picked window to a start/end pair that overrides the parent's.
   const [winStart, winEnd] = useMemo(() => {
@@ -98,11 +116,14 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
     if (n === 0) return [days[0], days[last]];                                        // all time
     return [days[Math.max(0, last - (n - 1))], days[last]];
   }, [win, days, start, end]);
-  const rows = useMemo(() => dailyRows(ads, days || [], winStart, winEnd), [ads, days, winStart, winEnd]);
-  const [picked, setPicked] = useState(["roas", "ncroas"]);
+  const rows = useMemo(() => dailyRows(ads, days || [], winStart, winEnd, entries), [ads, days, winStart, winEnd, entries]);
+  const [picked, setPicked] = useState(["nvp", "ncroas"]);
+  const [showSpend, setShowSpend] = useState(true); // spend line on the left axis
   const [gran, setGran] = useState("day");
   const grouped = useMemo(() => groupRows(rows, gran), [rows, gran]);
-  const label = r => gran === "day" ? r.date : gran === "week" ? `${r.first} → ${r.last}${r.n < 7 ? ` (${r.n}d)` : ""}` : `${r.date}${r.n < 28 ? ` (${r.n}d)` : ""}`;
+  // The newest day in the data is today, still filling in until the next refresh.
+  const lastDay = days?.length ? days[days.length - 1] : null;
+  const label = r => gran === "day" ? (r.date === lastDay ? `${r.date} (today, partial)` : r.date) : gran === "week" ? `${r.first} → ${r.last}${r.n < 7 ? ` (${r.n}d)` : ""}` : `${r.date}${r.n < 28 ? ` (${r.n}d)` : ""}`;
   // Change vs the previous (older) chunk: WoW / MoM / DoD.
   const chg = (i, key, inverse = false) => {
     const row = grouped[i], prev = grouped[i + 1];
@@ -118,6 +139,7 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
   if (!rows.length) return <p style={{ fontSize: 12, color: "#6B7280" }}>No days with data in this window.</p>;
   const tot = rows.reduce((t, r) => { for (const k of ["spend", "rev", "orders", "nc_rev", "imps", "clicks"]) t[k] += r[k]; return t; },
     { spend: 0, rev: 0, orders: 0, nc_rev: 0, imps: 0, clicks: 0 });
+  const totVis = rows._entries !== undefined && hasVisitors() ? countVisitors(rows._entries, rows._lo, rows._hi) : null;
   const chart = [...grouped].reverse().map(r => ({ ...r, day: gran === "month" ? r.date : r.date.slice(5) }));
   const th = { padding: "6px 8px", fontSize: 10, fontWeight: 700, color: "#6B7280", textTransform: "uppercase", textAlign: "right", position: "sticky", top: 0, background: "#fff" };
   const td = { padding: "6px 8px", fontSize: 11, textAlign: "right", borderBottom: "1px solid #F3F4F6" };
@@ -149,12 +171,18 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
         {gran !== "day" && <span style={{ fontSize: 10, color: "#9CA3AF" }}>{gran === "week" ? "Mon–Sun weeks" : "calendar months"}, clipped to the selected range · arrows = {cmpName} change</span>}
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 12px", marginBottom: 6 }}>
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, cursor: "pointer", color: showSpend ? "#1F2937" : "#6B7280" }}>
+          <input type="checkbox" checked={showSpend} onChange={() => setShowSpend(v => !v)} style={{ accentColor: SPEND_COLOR }} />
+          <span style={{ fontWeight: 600, color: showSpend ? SPEND_COLOR : undefined }}>Spend</span>
+          <span style={{ color: "#6B7280" }}>{money(tot.spend)}</span>
+        </label>
         {DAILY_METRICS.filter(m => hasNc || !m.nc).map(m => {
           const on = picked.includes(m.key);
           const t = m.key === "roas" ? (tot.spend ? tot.rev / tot.spend : null) : m.key === "ncroas" ? (tot.spend ? tot.nc_rev / tot.spend : null)
             : m.key === "cpa" ? (tot.orders ? tot.spend / tot.orders : null) : m.key === "cpc" ? (tot.clicks ? tot.spend / tot.clicks : null)
             : m.key === "ctr" ? (tot.imps ? tot.clicks / tot.imps * 100 : null) : m.key === "cvr" ? (tot.clicks ? tot.orders / tot.clicks * 100 : null)
-            : m.key === "cpm" ? (tot.imps ? tot.spend / tot.imps * 1000 : null) : m.key === "aov" ? (tot.orders ? tot.rev / tot.orders : null) : null;
+            : m.key === "cpm" ? (tot.imps ? tot.spend / tot.imps * 1000 : null) : m.key === "aov" ? (tot.orders ? tot.rev / tot.orders : null)
+            : m.key === "nvp" ? (totVis ? totVis.pct : null) : null;
           return (
             <label key={m.key} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, cursor: "pointer", color: on ? "#1F2937" : "#6B7280" }}>
               <input type="checkbox" checked={on} onChange={() => setPicked(p => on ? p.filter(k => k !== m.key) : [...p, m.key])} style={{ accentColor: m.color }} />
@@ -164,18 +192,33 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
           );
         })}
       </div>
-      <div style={{ height: 230, marginBottom: 10 }}>
+      <div style={{ height: 256, marginBottom: 10 }}>
         <ResponsiveContainer>
-          <ComposedChart data={chart} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
+          <ComposedChart data={chart} margin={{ top: 32, right: 8, left: 0, bottom: 0 }}>
             <CartesianGrid stroke="#F0E6DD" vertical={false} />
             <XAxis dataKey="day" tick={{ fontSize: 10 }} />
-            <YAxis yAxisId="l" tick={{ fontSize: 10 }} tickFormatter={v => `$${v >= 1000 ? Math.round(v / 1000) + "K" : v}`} />
+            <YAxis yAxisId="l" domain={["auto", "auto"]} hide={!showSpend} width={showSpend ? 60 : 0} tick={{ fontSize: 10 }} tickFormatter={v => `$${v >= 1000 ? Math.round(v / 1000) + "K" : v}`} />
             {DAILY_METRICS.filter(m => picked.includes(m.key)).map((m, i) => (
               <YAxis key={m.key} yAxisId={m.key} orientation="right" hide={i > 0} tick={{ fontSize: 10 }} tickFormatter={v => m.fmt(v)} width={i > 0 ? 0 : 52} />
             ))}
-            <Tooltip formatter={(v, n) => { const m = DAILY_METRICS.find(x => x.label === n || (x.key === "roas" && n === roasLabel)); return v == null ? "—" : m ? m.fmt(v) : money(v); }} />
+            {/* Hover box: one compact row pinned in the strip above the plot, so it never covers the lines. */}
+            <Tooltip position={{ y: 0 }} allowEscapeViewBox={{ x: false, y: true }} isAnimationActive={false}
+              cursor={{ stroke: "#CBD5E1", strokeDasharray: "3 3" }} wrapperStyle={{ pointerEvents: "none", zIndex: 5 }}
+              content={({ active, payload, label: lab }) => {
+                if (!active || !payload?.length) return null;
+                return (
+                  <div style={{ display: "flex", gap: 10, alignItems: "baseline", whiteSpace: "nowrap", background: "rgba(255,255,255,0.96)", border: "1px solid #E5E7EB", borderRadius: 6, padding: "3px 8px", fontSize: 11, boxShadow: "0 2px 6px rgba(0,0,0,0.08)" }}>
+                    <span style={{ fontWeight: 700, color: "#171512" }}>{lab}</span>
+                    {payload.map(e => {
+                      const m = DAILY_METRICS.find(x => x.label === e.name || (x.key === "roas" && e.name === roasLabel));
+                      const v = e.value == null ? "—" : m ? m.fmt(e.value) : money(e.value);
+                      return <span key={e.dataKey} style={{ color: e.color }}>{e.name} <b>{v}</b></span>;
+                    })}
+                  </div>
+                );
+              }} />
             <Legend wrapperStyle={{ fontSize: 11 }} />
-            <Bar yAxisId="l" dataKey="spend" name="Spend" fill="#E5E7EB" radius={[3, 3, 0, 0]} />
+            {showSpend && <Line yAxisId="l" dataKey="spend" name="Spend" stroke={SPEND_COLOR} strokeWidth={2} dot={{ r: 2 }} connectNulls />}
             {DAILY_METRICS.filter(m => picked.includes(m.key) && (hasNc || !m.nc)).map(m => (
               <Line key={m.key} yAxisId={m.key} dataKey={m.key} name={m.key === "roas" ? roasLabel : m.label} stroke={m.color} strokeWidth={2} dot={{ r: 2 }} connectNulls />
             ))}
@@ -189,7 +232,7 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
             <th style={{ ...th, textAlign: "left" }}>{gran === "day" ? "Day" : gran === "week" ? "Week" : "Month"}</th>
             <th style={th}>Spend</th><th style={th}>Revenue</th><th style={th}>{roasLabel}</th>
             {hasNc && <th style={th}>NC rev</th>}{hasNc && <th style={th}>NCROAS</th>}
-            <th style={th}>Orders</th><th style={th}>CVR</th><th style={th}>AOV</th><th style={th}>CPA</th><th style={th} title="Outbound clicks ÷ impressions">CTR (out)</th><th style={th} title="Spend ÷ outbound clicks">CPC (out)</th><th style={th}>CPM</th><th style={th}>% New Vis.</th>
+            <th style={th}>Orders</th><th style={th}>CVR</th><th style={th}>AOV</th><th style={th}>CPA</th><th style={th} title="Clicks ÷ impressions (Triple Whale's Clicks column)">CTR</th><th style={th} title="Spend ÷ clicks">CPC</th><th style={th}>CPM</th><th style={th}>% New Vis.</th>
           </tr>
         </thead>
         <tbody>
@@ -205,7 +248,7 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
             <td style={td}>{pct(tot.imps ? (tot.clicks / tot.imps) * 100 : null)}</td>
             <td style={td}>{tot.clicks ? `$${(tot.spend / tot.clicks).toFixed(2)}` : "—"}</td>
             <td style={td}>{tot.imps ? `$${((tot.spend / tot.imps) * 1000).toFixed(2)}` : "—"}</td>
-            <td style={td}>—</td>
+            <td style={td}>{pct(totVis ? totVis.pct : null)}</td>
           </tr>
           {grouped.map((r, i) => (
             <tr key={r.date}>

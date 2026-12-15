@@ -2,13 +2,16 @@
 
 A password-protected creative dashboard for one brand's Meta ads, hosted free on GitHub Pages and refreshed about every 4 hours from Triple Whale.
 
-**Tabs:** Overview (daily/weekly/monthly metrics), Attribution (campaign → ad set → ad), Win Rate, Angles, Concepts, ICP, Formats, NVP Buckets, Breakdowns, Analysis (multi-level pivot), Data Clean Up (merge messy tag values). There's also an in-dashboard ad player and Ads Manager links.
+**Tabs:** Overview (daily/weekly/monthly metrics), Attribution (campaign → ad set → ad), Win Rate, Angles, Triggers, Concepts, ICP, Formats, Mechanisms, NVP Buckets (share of spend at 60%+, 50-59%, 40-49% and under 40% new visitors, day by day, with each bucket's spend, NC ROAS and top 5 ads), Breakdowns, Analysis (multi-level pivot), Data Clean Up (merge messy tag values). A product filter at the top applies to every tab. There's also an in-dashboard ad player and Ads Manager links.
 
-**Numbers:**
-- Spend, impressions, clicks, revenue and purchases are Meta-reported, through Triple Whale.
-- New-customer and new-visitor figures are Triple Whale pixel numbers for the same ads (Triple Attribution, 7-day).
-- All of the shop's Meta ad accounts are included.
+**Numbers (they match Triple Whale's Attribution page exactly; `scripts/verify_tw.py` and `scripts/verify_app_tw.py` check it):**
+- Spend, impressions and clicks are Meta's, through Triple Whale. Clicks is Triple Whale's Clicks column (all clicks).
+- Revenue, purchases, ROAS, CPA and every new-customer figure are Triple Whale's pixel numbers: Triple Attribution, with the same attribution window as the Attribution page (`attribution_window` in config.json, default `1_day`). Meta ROAS is what Meta itself reports.
+- New-visitor % counts distinct people, as Triple Whale does: one person who came back on three days, or through two ads, is one visitor. The data ships anonymous visitor rows from Triple Whale's `sessions_table`, and the app counts them for whatever ads, filters and dates are in view (`app/src/visitors.js`). Visitor counts are never added up across days or ads.
+- All of the shop's Meta ad accounts are included. Rows Triple Whale could not tie to an ad are kept (its "(not set)" row), so totals match.
 - Copies and renamed ads of the same video or image roll up into one creative.
+
+**Tags:** the ClickUp card's tags win for our own ads (the T-### task id in the ad name), then hand labels from watching the video, then what the names say. The product is the one the landing page sells; the concept is the pain point that product treats. Brand words for these rules live in config.json (`task_tags`, `product_pages`, `concept_from_product`, `renames`).
 
 ## How it works
 
@@ -62,6 +65,8 @@ python3 scripts/sample_data.py                 # made-up data, no key needed
 python3 scripts/fetch_data.py --check          # test key + shop (yesterday's Meta spend per account)
 python3 scripts/fetch_data.py --names 60       # top ad names + whether they parse
 python3 scripts/fetch_data.py                  # real refresh → public/data/latest.json
+python3 scripts/verify_tw.py                   # data vs Triple Whale: account, campaign, ad set, ad, 5 ranges
+python3 scripts/verify_app_tw.py               # the app's own totals vs Triple Whale
 ```
 
 For local runs, put `TW_API_KEY=...` in `.env` and the config in `config.json`. Both are gitignored.
