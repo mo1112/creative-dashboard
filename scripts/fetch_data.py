@@ -169,7 +169,51 @@ def pull(c, key, start, end):
     return daily, ads, {r["ad"]: str(r["first_day"])[:10] for r in first}, vis
 
 
-def finalize_tags(c, tags, rows):
+CARD_FIELDS = {"concept": "concept", "icp": "icp", "angle": "angle", "mechanism": "mechanism", "trigger": "sub_angle",
+               "awareness": "awareness_stage", "structure": "script", "format": "format", "product": "product",
+               "strategist": "strategist"}
+
+
+def load_cards(c):
+    """Our own ads take their tags from their ClickUp cards, read fresh on every refresh.
+
+    config card_links maps a task number (T-292) to its card id; config creative_tasks maps a creative
+    (creative_key) to a task number, for ads launched without the number in their name. A card lists its
+    tags in its description ("Mechanism: <value>"). Needs CLICKUP_TOKEN; without it, or for a
+    card that can't be read, the tags saved in config task_tags stay. Prints counts only."""
+    links, token = c.get("card_links") or {}, os.environ.get("CLICKUP_TOKEN", "").strip()
+    if not links or not token:
+        print(f"  cards: skipped ({'no token' if links else 'no links'})", flush=True)
+        return
+    tt, ok, bad = c.setdefault("task_tags", {}), 0, 0
+    for task, cid in links.items():
+        try:
+            req = urllib.request.Request(f"https://api.clickup.com/api/v2/task/{cid}", headers={"Authorization": token})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                desc = json.load(r).get("description") or ""
+        except Exception:
+            bad += 1
+            continue
+        got = {}
+        for line in desc.splitlines():
+            k, _, v = line.partition(":")
+            field = CARD_FIELDS.get(k.strip().lower())
+            v = re.sub(r"\s*\((proposed|new|tbc)[^)]*\)\s*$", "", v.strip(), flags=re.I)
+            # A tag is a short dropdown value; a sentence (older cards' free text) is not one, so skip it.
+            if len(v) > 40 or ". " in v:
+                continue
+            if field and v and v.lower() not in ("none", "n/a", "-", "no fit"):
+                got[field] = v
+        if got.get("strategist") and c.get("card_strategist"):
+            got["strategist"] = c["card_strategist"]   # the label the dashboard uses for us
+        if got:
+            tt[task] = {**(tt.get(task) or {}), **got}
+            ok += 1
+        time.sleep(0.4)   # ClickUp allows 100 requests a minute
+    print(f"  cards: {ok} read, {bad} failed, {len(links) - ok - bad} without tags", flush=True)
+
+
+def finalize_tags(c, tags, rows, gk=None):
     """Bring a creative's tags onto the ClickUp vocabulary (config.json holds the brand words).
 
     Order: the ClickUp card's tags for our own ads (config task_tags, by the T-### in the ad name) win;
@@ -180,6 +224,7 @@ def finalize_tags(c, tags, rows):
     t = dict(tags)
     names = [a.get("name") or "" for a in rows]
     task = next((f"T-{m.group(1)}" for nm in names for m in [TASK.search(nm)] if m), None)
+    task = task or (c.get("creative_tasks") or {}).get(gk)   # linked by its script, not its name
     if task:
         t["task_id"] = task
     if t.get("concept"):
@@ -274,7 +319,7 @@ def build(c, daily, ads, first, start, end, vis=()):
                 tags.setdefault(k, v)
         # Hand labels from creative teardowns (config.json -> "creative_tags", keyed by creative_key) win over the name.
         tags.update({k: v for k, v in ((c.get("creative_tags") or {}).get(gk) or {}).items() if k in DIMS and v})
-        tags = finalize_tags(c, tags, rows)
+        tags = finalize_tags(c, tags, rows, gk)
         ids = [a["ad"] for a in rows]
         # dd rows: [day, spend, rev, orders, nc_rev, nc_orders, new_visitors, visitors, impressions, clicks,
         #           meta_rev, meta_orders, outbound_clicks]. Revenue and orders are Triple Whale's (Triple
@@ -465,6 +510,7 @@ def names(c, key, end, limit):
 def main():
     load_env()
     c = config()
+    load_cards(c)
     global WINDOW, META
     w = c.get("attribution_window") or WINDOW
     if not re.fullmatch(r"\d+_days?|lifetime", w):
