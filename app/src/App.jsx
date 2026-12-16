@@ -731,9 +731,18 @@ export default function Dashboard() {
   const [dateMode, setDateMode] = useState("activity");
   const [dateEnd, setDateEnd] = useState(null);
   // Product filter (applies to every tab). Remembered per browser.
-  const [productSel, setProductSel] = useState(() => { try { return localStorage.getItem("cb_product") || "All"; } catch { return "All"; } });
-  useEffect(() => { try { localStorage.setItem("cb_product", productSel); } catch {} }, [productSel]);
-  const byProduct = (list) => (productSel === "All" ? list : list.filter(a => a.product === productSel));
+  // A list of products; empty = all products. Any number can be on at once.
+  const [productSel, setProductSel] = useState(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem("cb_products") || "null");
+      if (Array.isArray(v)) return v;
+      const old = localStorage.getItem("cb_product"); // the single-product setting from before
+      return old && old !== "All" ? [old] : [];
+    } catch { return []; }
+  });
+  useEffect(() => { try { localStorage.setItem("cb_products", JSON.stringify(productSel)); } catch {} }, [productSel]);
+  const byProduct = (list) => (!productSel.length ? list : list.filter(a => productSel.includes(a.product)));
+  const toggleProduct = (p) => setProductSel(sel => (sel.includes(p) ? sel.filter(x => x !== p) : [...sel, p]));
 
   // Global modal state (shared across tabs)
   const [modalState, setModalState] = useState({ open: false, title: "", subtitle: "", ads: [] });
@@ -1171,9 +1180,10 @@ export default function Dashboard() {
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
               <span style={{ fontSize: 11, fontWeight: 600, color: "#6B7280", textTransform: "uppercase", letterSpacing: 0.3 }}>Product</span>
               <div style={{ display: "flex", gap: 3, background: "#F3F4F6", borderRadius: 7, padding: 2, flexWrap: "wrap" }}>
-                {["All", ...opts].map(p => <button key={p} onClick={() => setProductSel(p)} style={btn(productSel === p)}>{p === "All" ? "All products" : p}</button>)}
+                <button onClick={() => setProductSel([])} style={btn(!productSel.length)}>All products</button>
+                {opts.map(p => <button key={p} onClick={() => toggleProduct(p)} style={btn(productSel.includes(p))}>{p}</button>)}
               </div>
-              <span style={{ fontSize: 10, color: "#9CA3AF" }}>Every tab follows this. The product is the one the ad's landing page sells (the video's label where the page doesn't say).</span>
+              <span style={{ fontSize: 10, color: "#9CA3AF" }}>Click more than one to see them together. Every tab follows this. The product is the one the ad's landing page sells (the video's label where the page doesn't say).</span>
             </div>
           );
         })()}

@@ -214,7 +214,7 @@ function TipBox({ active, payload, label, rows }) {
   );
 }
 
-export default function Attribution({ attr, tagAds, product = "All", days, start, end, accent = "var(--d-accent)" }) {
+export default function Attribution({ attr, tagAds, product = [], days, start, end, accent = "var(--d-accent)" }) {
   // Meta ad id -> its creative (tags). One creative can run as many Meta ads.
   const tagOf = useMemo(() => {
     const m = new Map();
@@ -246,9 +246,10 @@ export default function Attribution({ attr, tagAds, product = "All", days, start
   // Per-ad totals for the range, then ad set / campaign roll-ups.
   const tree = useMemo(() => {
     if (!attr) return null;
-    // The product filter at the top: keep only ads whose creative sells that product.
-    const byAd = product !== "All";
-    const keep = id => !byAd || tagOf(id)?.product === product;
+    // The product filter at the top: keep only ads whose creative sells one of the chosen products.
+    const sel = Array.isArray(product) ? product : product && product !== "All" ? [product] : [];
+    const byAd = sel.length > 0;
+    const keep = id => !byAd || sel.includes(tagOf(id)?.product);
     const camps = attr.campaigns.map((c, i) => ({ kind: "c", i, key: `c:${i}`, name: c[1], status: c[2], db: c[3], lb: c[4], id: c[5] || "", byAd, v: zero(), kids: [], ads: [] }));
     const sets = attr.adsets.map((s, i) => ({ kind: "s", i, key: `s:${i}`, name: s[1], ci: s[2], status: s[3], db: s[4], lb: s[5], id: s[6] || "", byAd, v: zero(), kids: [] }));
     for (const s of sets) camps[s.ci]?.kids.push(s);
@@ -403,7 +404,7 @@ export default function Attribution({ attr, tagAds, product = "All", days, start
     nvp: ["% New Visitors", v => (v == null ? "—" : `${v.toFixed(1)}%`)],
     ncroas: ["NC ROAS (TW)", v => (v == null ? "—" : `${v.toFixed(2)}x`)], nccpa: ["NC CPA (TW)", money],
   };
-  const pickedNote = picked.size ? `${picked.size} row${picked.size > 1 ? "s" : ""} ticked` : product !== "All" ? `All ${product} ads` : "All Meta";
+  const pickedNote = picked.size ? `${picked.size} row${picked.size > 1 ? "s" : ""} ticked` : (Array.isArray(product) ? product.length : product !== "All") ? `All ${(Array.isArray(product) ? product : [product]).join(" + ")} ads` : "All Meta";
 
   return (
     <div>
