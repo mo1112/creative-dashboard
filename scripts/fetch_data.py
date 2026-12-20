@@ -38,7 +38,17 @@ LOOKBACK = "2024-01-01"    # how far back to look for an ad's first spend day
 THUMBS = "https://files.triplewhale.com/thumbnails/facebook-ads"
 DIMS = ["product", "angle", "sub_angle", "concept", "icp", "script", "format", "mechanism", "awareness_stage", "creative_no",
         "strategist", "editor", "hook", "batch", "landing_page", "adset_label", "task_id"]
-TASK = re.compile(r"\bT-?(\d{3})\b", re.I)   # editor-sheet task id in our own ad names (T-266, T235)
+# Editor-sheet task id as the ads carry it: "T-266", "T235 - H1", "Task 306 - ...", or "306 - H4".
+TASK = re.compile(r"\bT-?(\d{3})\b|\btask\s*#?\s*(\d{3})\b|^\s*(\d{3})\s*-\s*[HV]\d", re.I)
+
+
+def task_of(names, adsets=()):
+    """The task id of a creative: from its ad names first, then from its ad set names."""
+    for text in [*names, *adsets]:
+        m = TASK.search(text or "")
+        if m:
+            return f"T-{next(g for g in m.groups() if g)}"
+    return None
 
 
 def load_env():
@@ -60,6 +70,16 @@ def config():
         import base64, lzma
         raw = lzma.decompress(base64.b64decode(raw[3:])).decode("utf-8")
     c = json.loads(raw)
+    # Optional additions on top of the main config (secret DASHBOARD_EXTRA, plain JSON): dictionaries
+    # are merged key by key, lists are appended, anything else replaces.
+    extra = os.environ.get("DASHBOARD_EXTRA", "").strip()
+    for k, v in (json.loads(extra) if extra else {}).items():
+        if isinstance(v, dict) and isinstance(c.get(k), dict):
+            c[k] = {**c[k], **v}
+        elif isinstance(v, list) and isinstance(c.get(k), list):
+            c[k] = c[k] + v
+        else:
+            c[k] = v
     for k in ("name", "shop"):
         if not c.get(k):
             sys.exit(f"config is missing '{k}'")
@@ -174,43 +194,127 @@ CARD_FIELDS = {"concept": "concept", "icp": "icp", "angle": "angle", "mechanism"
                "strategist": "strategist"}
 
 
+DOC = re.compile(r"/document/d/([A-Za-z0-9_-]{20,})")
+
+
+def card_tags(desc):
+    """The tag lines of a card's description ("Mechanism: <value>")."""
+    got = {}
+    for line in (desc or "").splitlines():
+        k, _, v = line.partition(":")
+        field = CARD_FIELDS.get(k.strip().lower())
+        v = re.sub(r"\s*\((proposed|new|tbc)[^)]*\)\s*$", "", v.strip(), flags=re.I)
+        # A tag is a short dropdown value; a sentence (older cards' free text) is not one, so skip it.
+        if len(v) > 40 or ". " in v:
+            continue
+        if field and v and v.lower() not in ("none", "n/a", "-", "no fit"):
+            got[field] = v
+    return got
+
+
+def card_fields(card, c):
+    """Tags held in a card's dropdown fields. They only fill gaps: the description and hand labels win."""
+    got = {}
+    for f in card.get("custom_fields") or []:
+        name, v = (f.get("name") or "").lower(), f.get("value")
+        if v is None or f.get("type") != "drop_down":
+            continue
+        opts = (f.get("type_config") or {}).get("options") or []
+        pick = next((o.get("name") for o in opts if v in (o.get("id"), o.get("orderindex"))), None)
+        if not pick:
+            continue
+        if name.endswith("concept"):
+            got["concept"] = pick
+        elif name == "awareness stage":
+            got["awareness_stage"] = pick[:1].upper() + pick[1:].lower()
+        elif name == "format" and (c.get("card_formats") or {}).get(pick):
+            got["format"] = c["card_formats"][pick]
+    return got
+
+
+def sheet_docs(c):
+    """{task id: brief doc id} from the editor sheet (config task_sheet: {"id", "tab"})."""
+    import csv, io
+    from urllib.parse import quote
+    t = c["task_sheet"]
+    url = (f"https://docs.google.com/spreadsheets/d/{t['id']}/gviz/tq?tqx=out:csv&headers=0"
+           f"&sheet={quote(t['tab'])}&range=A1:N5000")
+    with urllib.request.urlopen(url, timeout=60) as r:
+        rows = list(csv.reader(io.StringIO(r.read().decode("utf-8"))))
+    out = {}
+    for row in rows:
+        task = next((m.group(1) for x in row[:4] for m in [re.fullmatch(r"\s*T-?(\d{3})\s*", x, re.I)] if m), None)
+        doc = next((m.group(1) for x in row for m in [DOC.search(x)] if m), None)
+        if task and doc:
+            out[f"T-{task}"] = doc
+    return out
+
+
+def clickup(path, token):
+    req = urllib.request.Request(f"https://api.clickup.com/api/v2/{path}", headers={"Authorization": token})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)
+
+
 def load_cards(c):
     """Our own ads take their tags from their ClickUp cards, read fresh on every refresh.
 
-    config card_links maps a task number (T-292) to its card id; config creative_tasks maps a creative
-    (creative_key) to a task number, for ads launched without the number in their name. A card lists its
-    tags in its description ("Mechanism: <value>"). Needs CLICKUP_TOKEN; without it, or for a
-    card that can't be read, the tags saved in config task_tags stay. Prints counts only."""
-    links, token = c.get("card_links") or {}, os.environ.get("CLICKUP_TOKEN", "").strip()
-    if not links or not token:
-        print(f"  cards: skipped ({'no token' if links else 'no links'})", flush=True)
+    New briefs link themselves: the editor sheet gives each task number its brief doc, and the card is
+    the one in the ClickUp list (config card_list) that carries the same doc link. config card_links
+    (task number -> card id) covers older cards and wins; config creative_tasks maps a creative to a
+    task number, for ads launched without the number in their name. Needs CLICKUP_TOKEN. Whatever can't
+    be read is skipped and the tags saved in config task_tags stay. Prints counts only."""
+    links, token = dict(c.get("card_links") or {}), os.environ.get("CLICKUP_TOKEN", "").strip()
+    if not token:
+        print("  cards: skipped (no token)", flush=True)
         return
-    tt, ok, bad = c.setdefault("task_tags", {}), 0, 0
-    for task, cid in links.items():
+    cards, auto = {}, set()
+    if c.get("task_sheet") and c.get("card_list"):
         try:
-            req = urllib.request.Request(f"https://api.clickup.com/api/v2/task/{cid}", headers={"Authorization": token})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                desc = json.load(r).get("description") or ""
-        except Exception:
-            bad += 1
-            continue
-        got = {}
-        for line in desc.splitlines():
-            k, _, v = line.partition(":")
-            field = CARD_FIELDS.get(k.strip().lower())
-            v = re.sub(r"\s*\((proposed|new|tbc)[^)]*\)\s*$", "", v.strip(), flags=re.I)
-            # A tag is a short dropdown value; a sentence (older cards' free text) is not one, so skip it.
-            if len(v) > 40 or ". " in v:
+            by_doc, page = defaultdict(set), 0
+            while page < 50:
+                got = clickup(f"list/{c['card_list']}/task?include_closed=true&subtasks=true&page={page}", token)
+                for t in got.get("tasks") or []:
+                    cards[t["id"]] = t
+                    text = (t.get("description") or "") + " " + " ".join(
+                        str(f.get("value")) for f in t.get("custom_fields") or [] if (f.get("name") or "").lower() == "brief doc")
+                    for d in set(DOC.findall(text)):
+                        by_doc[d].add(t["id"])
+                if got.get("last_page") or not got.get("tasks"):
+                    break
+                page += 1
+            docs = sheet_docs(c)
+            times = Counter(docs.values())
+            for task, doc in docs.items():
+                # A doc shared by several tasks or cards does not say which is which: leave it alone.
+                if task not in links and times[doc] == 1 and len(by_doc.get(doc) or ()) == 1:
+                    links[task] = next(iter(by_doc[doc]))
+                    auto.add(task)
+        except Exception as e:
+            print(f"  cards: automatic linking failed ({type(e).__name__}); using saved links", flush=True)
+    tt, fb, ok, bad = c.setdefault("task_tags", {}), c.setdefault("task_fallback", {}), 0, 0
+    who = c.get("card_strategists") or {}
+    for task, cid in links.items():
+        card = cards.get(cid)
+        if card is None:
+            try:
+                card = clickup(f"task/{cid}", token)
+            except Exception:
+                bad += 1
                 continue
-            if field and v and v.lower() not in ("none", "n/a", "-", "no fit"):
-                got[field] = v
-        if got.get("strategist") and c.get("card_strategist"):
-            got["strategist"] = c["card_strategist"]   # the label the dashboard uses for us
+            time.sleep(0.4)   # ClickUp allows 100 requests a minute
+        got = card_tags(card.get("description"))
+        if got.get("strategist"):
+            known = next((v for k, v in who.items() if k.lower() in got["strategist"].lower()), None)
+            if known:
+                got["strategist"] = known
+            elif task not in auto and c.get("card_strategist"):
+                got["strategist"] = c["card_strategist"]   # the label the dashboard uses for us
+        fb[task] = {**card_fields(card, c), **(fb.get(task) or {})}
         if got:
             tt[task] = {**(tt.get(task) or {}), **got}
             ok += 1
-        time.sleep(0.4)   # ClickUp allows 100 requests a minute
-    print(f"  cards: {ok} read, {bad} failed, {len(links) - ok - bad} without tags", flush=True)
+    print(f"  cards: {ok} read, {bad} failed, {len(links) - ok - bad} without tags, {len(auto)} linked automatically", flush=True)
 
 
 def finalize_tags(c, tags, rows, gk=None):
@@ -223,8 +327,8 @@ def finalize_tags(c, tags, rows, gk=None):
     as "Ad Set Name". Old values renamed in ClickUp are renamed here (config renames)."""
     t = dict(tags)
     names = [a.get("name") or "" for a in rows]
-    task = next((f"T-{m.group(1)}" for nm in names for m in [TASK.search(nm)] if m), None)
-    task = task or (c.get("creative_tasks") or {}).get(gk)   # linked by its script, not its name
+    # The number in the ad name, then the script link (config), then the number in the ad set name.
+    task = task_of(names) or (c.get("creative_tasks") or {}).get(gk) or task_of([], [a.get("adset") for a in rows])
     if task:
         t["task_id"] = task
     if t.get("concept"):
@@ -241,6 +345,9 @@ def finalize_tags(c, tags, rows, gk=None):
     for field, m in (c.get("renames") or {}).items():
         if t.get(field) in m:
             t[field] = m[t[field]]
+    for k, v in ((c.get("task_fallback") or {}).get(task) or {}).items():
+        if k != "concept" and not t.get(k):
+            t[k] = v
     if not (c.get("task_tags") or {}).get(task, {}).get("concept"):
         t["concept"] = (c.get("concept_from_product") or {}).get(t.get("product")) or t.get("concept")
     return t
