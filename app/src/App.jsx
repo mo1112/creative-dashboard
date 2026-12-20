@@ -625,6 +625,44 @@ const KEY_STORE = `creative_dash_key_v1:${window.location.pathname}`;
 // Repo that holds data/mappings.json (set at build time from the GitHub repo, see deploy.yml).
 const REPO = import.meta.env.VITE_GITHUB_REPO || "";
 const MAPPINGS_PATH = "data/mappings.json";
+// "Refresh now": starts the repo's Refresh and deploy workflow with the GitHub token this browser
+// already keeps for saving mappings. The token needs Actions: write on this repo. New data is live
+// once the workflow finishes, usually in about 5 minutes.
+function RefreshButton() {
+  const [st, setSt] = useState({ s: "idle", msg: "" });
+  const run = async () => {
+    if (!REPO) { setSt({ s: "err", msg: "Repo unknown in this build" }); return; }
+    let pat = null;
+    try { pat = localStorage.getItem("cb_dashboard_gh_pat"); } catch {}
+    if (!pat) {
+      pat = window.prompt("Paste a GitHub token with Actions: write access to this repo. It is saved in this browser only.");
+      if (!pat) return;
+      pat = pat.trim();
+      try { localStorage.setItem("cb_dashboard_gh_pat", pat); } catch {}
+    }
+    setSt({ s: "busy", msg: "Starting…" });
+    try {
+      const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/deploy.yml/dispatches`, {
+        method: "POST",
+        headers: { Authorization: `token ${pat}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
+        body: JSON.stringify({ ref: "main" }),
+      });
+      if (r.status === 204) setSt({ s: "ok", msg: "Refresh started. Reload in about 5 minutes." });
+      else if (r.status === 401) { try { localStorage.removeItem("cb_dashboard_gh_pat"); } catch {} setSt({ s: "err", msg: "Token rejected. Click again to enter a new one." }); }
+      else if (r.status === 403 || r.status === 404) setSt({ s: "err", msg: "Token can't run workflows. It needs Actions: write." });
+      else setSt({ s: "err", msg: `GitHub said ${r.status}` });
+    } catch { setSt({ s: "err", msg: "Couldn't reach GitHub" }); }
+  };
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+      <button onClick={run} disabled={st.s === "busy"} title="Pull fresh data from Triple Whale now"
+        style={{ background: "rgba(246,244,240,0.16)", color: "inherit", border: "1px solid rgba(246,244,240,0.35)", borderRadius: 999, padding: "6px 12px", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>
+        {st.s === "busy" ? "Starting…" : "Refresh now"}
+      </button>
+      {st.msg && st.s !== "busy" && <span style={{ fontSize: 11, color: st.s === "err" ? "#FCA5A5" : "rgba(246,244,240,0.85)" }}>{st.msg}</span>}
+    </span>
+  );
+}
 const b64bytes = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const loadSavedKey = () => { try { return localStorage.getItem(KEY_STORE) || sessionStorage.getItem(KEY_STORE); } catch { return null; } };
 const forgetKey = () => { try { localStorage.removeItem(KEY_STORE); sessionStorage.removeItem(KEY_STORE); } catch {} };
@@ -1155,6 +1193,7 @@ export default function Dashboard() {
                 <span style={{ color: "rgba(246,244,240,0.6)", marginRight: 6 }}>{k}</span><span style={{ fontWeight: 600 }}>{v}</span>
               </div>
             ))}
+            <RefreshButton />
           </div>
         </div>
       </header>
