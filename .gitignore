@@ -6,3 +6,4 @@ app/dist/
 __pycache__/
 .DS_Store
 .env
+config.extra.json

@@ -31,6 +31,8 @@ The data is never committed. If a refresh fails, the last published data is kept
 | `TW_API_KEY` | Triple Whale API key for the shop. Create it at app.triplewhale.com → Settings → API Keys with read scopes (Summary Page, Pixel Attribution). |
 | `DASHBOARD_PASSWORD` | The password the team types to open the page. |
 | `DASHBOARD_CONFIG` | The contents of `config.json`. It's kept out of the repo. |
+| `DASHBOARD_EXTRA` | Optional. Plain JSON laid over the main config: `task_sheet` and `card_list` (link each task number to its ClickUp card through the brief doc), `card_strategists`, `card_formats`, `product_pages`, `task_fallback`. |
+| `CLICKUP_TOKEN` | Optional. Reads the cards' tags on every refresh. |
 
 ## config.json
 
