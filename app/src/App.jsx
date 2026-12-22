@@ -779,7 +779,15 @@ export default function Dashboard() {
     } catch { return []; }
   });
   useEffect(() => { try { localStorage.setItem("cb_products", JSON.stringify(productSel)); } catch {} }, [productSel]);
-  const byProduct = (list) => (!productSel.length ? list : list.filter(a => productSel.includes(a.product)));
+  // "Ads by" filter: whose ads to show (the strategist tag). "" stands for ads with nobody's name on them.
+  const [whoSel, setWhoSel] = useState(() => {
+    try { const v = JSON.parse(localStorage.getItem("cb_strategists") || "null"); return Array.isArray(v) ? v : []; } catch { return []; }
+  });
+  useEffect(() => { try { localStorage.setItem("cb_strategists", JSON.stringify(whoSel)); } catch {} }, [whoSel]);
+  const toggleWho = (p) => setWhoSel(sel => (sel.includes(p) ? sel.filter(x => x !== p) : [...sel, p]));
+  // Both top filters at once: the chosen products AND the chosen people.
+  const inTopFilters = (a) => (!productSel.length || productSel.includes(a?.product)) && (!whoSel.length || whoSel.includes(a?.strategist || ""));
+  const byProduct = (list) => (!productSel.length && !whoSel.length ? list : list.filter(inTopFilters));
   const toggleProduct = (p) => setProductSel(sel => (sel.includes(p) ? sel.filter(x => x !== p) : [...sel, p]));
 
   // Global modal state (shared across tabs)
@@ -853,7 +861,7 @@ export default function Dashboard() {
       }
       return copy;
     });
-  }, [manifest, mappings, dateStart, dateEnd, dateMode, canActivity, productSel]);
+  }, [manifest, mappings, dateStart, dateEnd, dateMode, canActivity, productSel, whoSel]);
 
   const totals = useMemo(() => aggregate(ads), [ads]);
   // The Daily panel and the NVP ledger pick their own windows, so in activity mode they get every
@@ -864,7 +872,7 @@ export default function Dashboard() {
     if (!(canActivity && dateMode === "activity")) return ads;
     const raw = byProduct(manifest?.ads ?? []);
     return !Object.keys(mappings).length ? raw : raw.map(a => { const c = { ...a }; for (const [dim, map] of Object.entries(mappings)) if (c[dim] != null && map[c[dim]]) c[dim] = map[c[dim]]; return c; });
-  }, [ads, manifest, mappings, dateMode, canActivity, productSel]);
+  }, [ads, manifest, mappings, dateMode, canActivity, productSel, whoSel]);
   const mapAds = (raw) => (!Object.keys(mappings).length ? raw : raw.map(a => { const c = { ...a }; for (const [dim, map] of Object.entries(mappings)) if (c[dim] != null && map[c[dim]]) c[dim] = map[c[dim]]; return c; }));
   // Every creative with its tags (Data Clean Up merges applied), for the tag strip in the Attribution by-day popup.
   const tagAds = useMemo(() => mapAds(manifest?.ads ?? []), [manifest, mappings]);
@@ -882,7 +890,7 @@ export default function Dashboard() {
     if (!full) return null;
     const raw = mapAds(periodAds(byProduct(manifest.ads), manifest.days, toYy(ps), toYy(pe)));
     return { ads: raw, totals: aggregate(raw), label };
-  }, [compare, canActivity, dateMode, dateStart, dateEnd, manifest, mappings]);
+  }, [compare, canActivity, dateMode, dateStart, dateEnd, manifest, mappings, productSel, whoSel]);
   const monthlyData = useMemo(() => monthly(ads), [ads]);
   const [wkDim, setWkDim] = useState("angle");
   const isoOf = (yy) => (yy ? `20${yy.slice(0, 2)}-${yy.slice(2, 4)}-${yy.slice(4, 6)}` : null);
@@ -894,7 +902,7 @@ export default function Dashboard() {
     ? weeklyFromDaily(ads, manifest.days, wkRange[0], wkRange[1], wkDim, 6)
     : weekly(ads, manifest?.weeks, wkDim, 6)), [ads, manifest, canActivity, wkDim, wkRange[0], wkRange[1]]);
   // Win rates are launch-cohort metrics, so the activity-date filter doesn't apply.
-  const wrAds = useMemo(() => (dateMode === "activity" && canActivity ? byProduct(manifest?.ads ?? []) : ads), [ads, manifest, dateMode, canActivity, productSel]);
+  const wrAds = useMemo(() => (dateMode === "activity" && canActivity ? byProduct(manifest?.ads ?? []) : ads), [ads, manifest, dateMode, canActivity, productSel, whoSel]);
   const wrData = useMemo(() => winRate(wrAds, wrFormat, wrStrategist), [wrAds, wrFormat, wrStrategist]);
   const strategistList = useMemo(
     () => Array.from(new Set(ads.map(a => a.strategist).filter(Boolean))).sort(),
@@ -972,7 +980,7 @@ export default function Dashboard() {
     };
     walk(raw, 0, "");
     return { map, label, empty: raw.length === 0 };
-  }, [manifest, mappings, dateStart, dateEnd, dateMode, canActivity, anRules, anExclusions]);
+  }, [manifest, mappings, dateStart, dateEnd, dateMode, canActivity, anRules, anExclusions, productSel, whoSel]);
 
   // Build tree: dims = anRules ordered
   const analysisTree = useMemo(() => {
@@ -1226,6 +1234,25 @@ export default function Dashboard() {
             </div>
           );
         })()}
+        {(() => {
+          // People come from the (encrypted) data, most ads first; no names live in the code.
+          const cnt = new Map();
+          for (const a of manifest.ads || []) cnt.set(a.strategist || "", (cnt.get(a.strategist || "") || 0) + 1);
+          const opts = [...cnt.entries()].filter(([p]) => p).sort((x, y) => y[1] - x[1]).map(([p]) => p);
+          if (!opts.length) return null;
+          if (cnt.has("")) opts.push("");
+          const btn = (on) => ({ padding: "4px 10px", border: "none", borderRadius: 5, cursor: "pointer", fontSize: 11, fontWeight: 600, background: on ? "#171512" : "transparent", color: on ? "#fff" : "#6B7280" });
+          return (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: "#6B7280", textTransform: "uppercase", letterSpacing: 0.3 }}>Ads by</span>
+              <div style={{ display: "flex", gap: 3, background: "#F3F4F6", borderRadius: 7, padding: 2, flexWrap: "wrap" }}>
+                <button onClick={() => setWhoSel([])} style={btn(!whoSel.length)}>Everyone</button>
+                {opts.map(p => <button key={p} onClick={() => toggleWho(p)} style={btn(whoSel.includes(p))}>{p || "No name"}</button>)}
+              </div>
+              <span style={{ fontSize: 10, color: "#9CA3AF" }}>Works together with the product filter, on every tab.</span>
+            </div>
+          );
+        })()}
         <DateRangePicker
           mode={dateMode}
           setMode={setDateMode}
@@ -1366,7 +1393,7 @@ export default function Dashboard() {
         )}
 
         {tab === "Attribution" && (
-          <Attribution attr={manifest.attr} tagAds={tagAds} product={productSel} days={manifest.days || []} start={isoOf(dateStart)} end={isoOf(dateEnd)} />
+          <Attribution attr={manifest.attr} tagAds={tagAds} product={productSel} who={whoSel} days={manifest.days || []} start={isoOf(dateStart)} end={isoOf(dateEnd)} />
         )}
 
         {tab === "Win Rate" && (

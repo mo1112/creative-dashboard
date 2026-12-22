@@ -141,7 +141,7 @@ export default function NvpLedger({ ads, days, start: startProp, end: endProp, b
     <div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 16, alignItems: "center", background: "#fff", border: "1px solid #E5E7EB", borderRadius: 10, padding: "10px 14px", marginBottom: 16 }}>
         <div style={{ fontSize: 12, color: "#6B7280" }}>
-          <b style={{ color: "#1F2937" }}>{start} → {end}</b> · follows the date range and product filter at the top
+          <b style={{ color: "#1F2937" }}>{start} → {end}</b> · follows the date range and filters at the top
         </div>
         <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
           <span style={{ fontSize: 11, fontWeight: 700, color: "#6B7280", marginRight: 4 }}>ROWS</span>

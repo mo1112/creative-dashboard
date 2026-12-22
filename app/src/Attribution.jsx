@@ -214,7 +214,7 @@ function TipBox({ active, payload, label, rows }) {
   );
 }
 
-export default function Attribution({ attr, tagAds, product = [], days, start, end, accent = "var(--d-accent)" }) {
+export default function Attribution({ attr, tagAds, product = [], who = [], days, start, end, accent = "var(--d-accent)" }) {
   // Meta ad id -> its creative (tags). One creative can run as many Meta ads.
   const tagOf = useMemo(() => {
     const m = new Map();
@@ -248,8 +248,8 @@ export default function Attribution({ attr, tagAds, product = [], days, start, e
     if (!attr) return null;
     // The product filter at the top: keep only ads whose creative sells one of the chosen products.
     const sel = Array.isArray(product) ? product : product && product !== "All" ? [product] : [];
-    const byAd = sel.length > 0;
-    const keep = id => !byAd || sel.includes(tagOf(id)?.product);
+    const byAd = sel.length > 0 || who.length > 0;   // `who`: the "Ads by" filter, "" = nobody's name on it
+    const keep = id => { const t = tagOf(id); return (!sel.length || sel.includes(t?.product)) && (!who.length || who.includes(t?.strategist || "")); };
     const camps = attr.campaigns.map((c, i) => ({ kind: "c", i, key: `c:${i}`, name: c[1], status: c[2], db: c[3], lb: c[4], id: c[5] || "", byAd, v: zero(), kids: [], ads: [] }));
     const sets = attr.adsets.map((s, i) => ({ kind: "s", i, key: `s:${i}`, name: s[1], ci: s[2], status: s[3], db: s[4], lb: s[5], id: s[6] || "", byAd, v: zero(), kids: [] }));
     for (const s of sets) camps[s.ci]?.kids.push(s);
@@ -281,7 +281,7 @@ export default function Attribution({ attr, tagAds, product = [], days, start, e
     const live = n => !n.out;
     const all = byAd ? entriesOf(ads.filter(live), false) : null; // "everything" = this product's ads only
     return { camps: camps.filter(live), sets: sets.filter(live), ads: ads.filter(live), all, byAd };
-  }, [attr, lo, hi, product, tagOf]);
+  }, [attr, lo, hi, product, who, tagOf]);
 
   // Ads feeding the charts: the ticked rows (any level), else everything.
   const chartAds = useMemo(() => {
@@ -404,7 +404,7 @@ export default function Attribution({ attr, tagAds, product = [], days, start, e
     nvp: ["% New Visitors", v => (v == null ? "—" : `${v.toFixed(1)}%`)],
     ncroas: ["NC ROAS (TW)", v => (v == null ? "—" : `${v.toFixed(2)}x`)], nccpa: ["NC CPA (TW)", money],
   };
-  const pickedNote = picked.size ? `${picked.size} row${picked.size > 1 ? "s" : ""} ticked` : (Array.isArray(product) ? product.length : product !== "All") ? `All ${(Array.isArray(product) ? product : [product]).join(" + ")} ads` : "All Meta";
+  const pickedNote = picked.size ? `${picked.size} row${picked.size > 1 ? "s" : ""} ticked` : (product.length || who.length) ? `All ${[who.map(w => w || "No name").join(" + "), product.join(" + ")].filter(Boolean).join(" · ")} ads` : "All Meta";
 
   return (
     <div>
