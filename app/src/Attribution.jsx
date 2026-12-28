@@ -231,7 +231,7 @@ export default function Attribution({ attr, tagAds, product = [], who = [], days
   const [spendVs, setSpendVs] = useState("roas");
   const [lens, setLens] = useState("meta");
   const [revMetric, setRevMetric] = useState("rev");
-  const [lineMetric, setLineMetric] = useState("cvr");
+  const [lineMetric, setLineMetric] = useState("nvp");
   const [colLayout, setColLayoutState] = useState(loadCols); // { order: [keys], hidden: [keys] } | null = default
   const setColLayout = v => { setColLayoutState(v); saveCols(v); };
   const [dragCol, setDragCol] = useState(null);
