@@ -74,11 +74,7 @@ def one_spelling(out):
 def retag(target, c):
     """After a failed refresh: put the current watched labels on the last published data. The numbers and
     their date stay as they were. Leaves readable JSON for encrypt_data.py, like a normal refresh does."""
-    import base64, gzip
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    e = json.loads(target.read_bytes())
-    key = hashlib.pbkdf2_hmac("sha256", os.environ["DASHBOARD_PASSWORD"].encode(), base64.b64decode(e["salt"]), e["iterations"], 32)
-    m = json.loads(gzip.decompress(AESGCM(key).decrypt(base64.b64decode(e["iv"]), base64.b64decode(e["data"]), None)))
+    m = open_published(target.read_bytes())
     watched = watched_tags(c)
     n_done = sum(apply_watched(a, a["creative_key"], watched) for a in m["ads"])
     one_spelling(m["ads"])
@@ -205,6 +201,42 @@ def landing(url):
     return tail or "home"
 
 
+def open_published(raw):
+    """The last published data of a brand, decrypted (the same scheme as encrypt_data.py)."""
+    import base64, gzip
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    e = json.loads(raw)
+    key = hashlib.pbkdf2_hmac("sha256", os.environ["DASHBOARD_PASSWORD"].encode(), base64.b64decode(e["salt"]), e["iterations"], 32)
+    return json.loads(gzip.decompress(AESGCM(key).decrypt(base64.b64decode(e["iv"]), base64.b64decode(e["data"]), None)))
+
+
+def visitor_rows_from(m, daily, ads):
+    """Visitor rows for when sessions_table is off limits: the exact rows already published, up to the
+    last full day they cover, then each ad's daily counts. In those later days someone who comes back on
+    another day, or through another ad, is counted again. (Daily counts alone would be far off: over the
+    whole account they read 39% new where the exact figure is 92%.) Returns (rows, last exact day)."""
+    import base64, struct
+    src, days = m["visitors"], m["days"]
+    exact_to = src.get("exact_to") or (date.fromisoformat(days[-1]) - timedelta(days=1)).isoformat()
+    un = lambda fmt, size, t: struct.unpack(f"<{src['rows']}{fmt}", base64.b64decode(t))
+    rows = []
+    for di, ai, v in zip(un("B", 1, src["day"]), un("H", 2, src["ad"]), un("I", 4, src["v"])):
+        if days[di] <= exact_to:
+            a, camp, aset = src["ads"][ai]
+            rows.append({"d": days[di], "ad": a, "c": camp, "s": aset, "v": v >> 1, "nw": v & 1})
+    at = {a["ad"]: (str(a.get("camp_id") or ""), str(a.get("set_id") or "")) for a in ads}
+    vid = 0
+    for r in daily:
+        if r["d"][:10] <= exact_to:
+            continue
+        ad, (camp, aset) = r["ad"], at.get(r["ad"], ("", ""))
+        new = int(round(n(r["nv"])))
+        for k in range(int(round(n(r["vis"])))):
+            vid -= 1
+            rows.append({"d": r["d"], "ad": "" if ad.startswith("(not set)|") else ad, "c": camp, "s": aset, "v": vid, "nw": int(k < new)})
+    return rows, exact_to
+
+
 def pull(c, key, start, end):
     """Daily per-ad Meta rows, per-ad details, and each ad's first spend day."""
     shop, s, e = c["shop"], start.isoformat(), end.isoformat()
@@ -257,8 +289,21 @@ def pull(c, key, start, end):
             GROUP BY d, ad, c, s, v""", a, a, key), "triple_id")
 
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(3) as pool:
-        vis = [r for rows in pool.map(visitor_rows, [start + timedelta(days=i) for i in range((end - start).days + 1)]) for r in rows]
+    try:
+        with ThreadPoolExecutor(3) as pool:
+            vis = [r for rows in pool.map(visitor_rows, [start + timedelta(days=i) for i in range((end - start).days + 1)]) for r in rows]
+    except RuntimeError as err:
+        if "RBAC" not in str(err):
+            raise
+        # This account may read the daily visitor counts but not the visitor-level table.
+        print("  visitor-level table not allowed", flush=True)
+        try:
+            raw = urllib.request.urlopen(c["published_url"], timeout=60).read()
+            vis, c["exact_to"] = visitor_rows_from(open_published(raw), daily, ads)
+            print("  using the published visitor history, then daily counts", flush=True)
+        except Exception as e2:   # no new-visitor figures at all is better than wrong ones
+            vis = []
+            print(f"  no visitor history to use: {type(e2).__name__}", flush=True)
     return daily, ads, {r["ad"]: str(r["first_day"])[:10] for r in first}, vis
 
 
@@ -628,6 +673,11 @@ def build(c, daily, ads, first, start, end, vis=()):
     visitors = {"ads": [list(k) for k in vis_ads], "rows": len(vrows), "people": len(vid),
                 "day": pack("B", [t[0] for t in vrows]), "ad": pack("H", [t[1] for t in vrows]),
                 "v": pack("I", [t[2] * 2 + t[3] for t in vrows])}
+    nv_note = "New-visitor % counts distinct people, exactly as Triple Whale does, for whatever ads and dates are in view."
+    if c.get("exact_to"):
+        visitors["exact_to"] = c["exact_to"]
+        nv_note = (f"New-visitor % is exact through {c['exact_to']}. After that Triple Whale only gives daily counts, so someone "
+                   "who comes back on another day is counted again and the % reads a little low.")
     return {
         "visitors": visitors, "window": WINDOW,
         "brand": {"name": c["name"], "business_ids": biz, "labels": c.get("labels") or {}},
@@ -644,7 +694,7 @@ def build(c, daily, ads, first, start, end, vis=()):
                        f"rolled up to {len(out):,} creatives (copies and renamed ads of the same video count as one). "
                        f"Spend, impressions and clicks are Meta's. Revenue, purchases, ROAS, CPA and every new-customer figure are Triple Whale's "
                        f"(Triple Attribution, {WINDOW.replace('_', ' ')} window, the same as its Attribution page); Meta ROAS is what Meta reports. "
-                       f"New-visitor % counts distinct people, exactly as Triple Whale does, for whatever ads and dates are in view. "
+                       f"{nv_note} "
                        f"Launch date is the ad's first spend day. Win rates count creatives launched in the window and at least {MATURE_DAYS} days old."),
         "ad_count": len(out), "ads": out,
         "attr": {"campaigns": [v[1:] for v in sorted(camps.values())], "adsets": [v[1:] for v in sorted(sets.values())],
@@ -700,6 +750,7 @@ def refresh(brand, c, key, start, end, out):
     public = bool(os.environ.get("GITHUB_ACTIONS"))
     hide = lambda t: t.replace(c["shop"], "***").replace(c["name"], "***") if public else t
     print(f"== brand {brand}: {start} -> {end}" if public else f"== {c['name']} ({c['shop']}) {start} -> {end}", flush=True)
+    c["published_url"] = (os.environ.get("LIVE_DATA_URL") or "").replace("latest.json", target.name)
     try:
         load_cards(c)
         daily, ads, first, vis = pull(c, key, start, end)
