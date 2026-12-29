@@ -30,11 +30,11 @@ def main():
 
     key = hashlib.pbkdf2_hmac("sha256", pw.encode(), SALT, ITERATIONS, 32)
     b64 = lambda b: base64.b64encode(b).decode()
-    for src in [OUT / "latest.json"]:
+    for src in sorted(OUT.glob("*.json")):
         raw = src.read_bytes()
         meta = json.loads(raw)
         if meta.get("encrypted"):  # last published copy, reused after a failed refresh
-            print("latest.json: already encrypted (kept the last published data)")
+            print(f"{src.name}: already encrypted (kept the last published data)")
             continue
         iv = os.urandom(12)
         ct = AESGCM(key).encrypt(iv, gzip.compress(raw, 9), None)

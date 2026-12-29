@@ -14,9 +14,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import fetch_data as F
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-F.load_env(); c = F.config(); key = os.environ["TW_API_KEY"]
+BRAND = sys.argv.pop(sys.argv.index("--brand") + 1) if "--brand" in sys.argv else "1"
+if "--brand" in sys.argv: sys.argv.remove("--brand")
+F.load_env(); c = F.config(BRAND); key = os.environ["TW_API_KEY"]
 W = c.get("attribution_window") or "1_day"
-M = json.loads((ROOT / "public/data/latest.json").read_text(encoding="utf-8"))
+M = json.loads((ROOT / "public/data" / ("latest.json" if BRAND == "1" else f"brand{BRAND}.json")).read_text(encoding="utf-8"))
 days = M["days"]; di = {d: i for i, d in enumerate(days)}
 vz = M["visitors"]
 unpack = lambda fmt, s: struct.unpack(f"<{len(base64.b64decode(s)) // struct.calcsize(fmt)}{fmt}", base64.b64decode(s))
@@ -55,15 +57,28 @@ def theirs(level, s, e):
     q = f"""SELECT {g} AS k, sum(spend) spend, sum(order_revenue) rev, sum(orders_quantity) orders,
         sum(new_customer_order_revenue) nc_rev, sum(new_customer_orders) nc_orders,
         sum(channel_reported_conversion_value) meta_rev, sum(channel_reported_conversions) meta_orders, sum(clicks) clicks,
-        sum(new_visitors) nv, sum(unique_visitors) uv
+        sum(unique_visitors) page_uv
         FROM pixel_joined_tvf() WHERE channel='facebook-ads' AND model='Triple Attribution' AND attribution_window='{W}'
         AND event_date BETWEEN '{s}' AND '{e}' GROUP BY k"""
     # Triple Whale labels rows with no campaign "(not set)"; the data keeps them under an empty id.
-    return {("" if str(r["k"]) == "(not set)" else str(r["k"] or "")): r for r in F.sql(c["shop"], q, s, e, key)}
+    out = {}
+    norm = lambda k: "" if str(k) in ("(not set)", "None") else str(k or "")
+    for r in F.whole(lambda cond: F.sql(c["shop"], q.replace(" GROUP BY k", f" {cond} GROUP BY k"), s, e, key), "toString(ad_id)" if level == "ad" else "toString(adset_id)" if level == "adset" else "1"):
+        t = out.setdefault(norm(r["k"]), {**dict.fromkeys(COLS, 0.0), "nv": 0, "uv": 0})
+        for col in COLS:
+            t[col] += F.n(r[col])
+    # Triple Whale's page estimates distinct visitors on big ranges (ClickHouse uniq), so it can read up to
+    # about 1% off. The dashboard counts them exactly; compare with the exact count of the same rows.
+    v = f"""SELECT {g} AS k, uniqExact(cityHash64(triple_id)) uv, uniqExactIf(cityHash64(triple_id), is_new_visitor = 1) nv
+        FROM sessions_table WHERE channel='facebook-ads' AND event_date BETWEEN '{s}' AND '{e}' GROUP BY k"""
+    for r in F.sql(c["shop"], v, s, e, key):
+        if norm(r["k"]) in out:
+            out[norm(r["k"])].update(nv=r["nv"], uv=r["uv"])
+    return out
 
-ranges = [tuple(sys.argv[1:3])] if len(sys.argv) > 2 else [(days[-7], days[-1]), (days[-30], days[-1]), (days[-14], days[-8]), (days[-2], days[-2]), ("2026-11-16", "2026-11-22")]
+ranges = [tuple(sys.argv[1:3])] if len(sys.argv) > 2 else [(days[-8], days[-2]), (days[-31], days[-2]), (days[0], days[-2]), (days[-14], days[-8]), (days[-2], days[-2]), ("2026-11-16", "2026-11-22")]
 bad = ok = 0
-for s, e in ranges:
+for s, e in [r for r in ranges if r[0] in di and r[1] in di]:
     lo, hi = di[s], di[e]
     for level in ("account", "campaign", "adset", "ad"):
         T = theirs(level, s, e); O = ours(level, lo, hi)

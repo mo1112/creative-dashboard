@@ -32,6 +32,7 @@ The data is never committed. If a refresh fails, the last published data is kept
 | `DASHBOARD_PASSWORD` | The password the team types to open the page. |
 | `DASHBOARD_CONFIG` | The contents of `config.json`. It's kept out of the repo. |
 | `DASHBOARD_EXTRA` | Optional. Plain JSON laid over the main config: `task_sheet` and `card_list` (link each task number to its ClickUp card through the brief doc), `card_strategists`, `card_formats`, `product_pages`, `task_fallback`. |
+| `BRAND2_CONFIG` | Optional. The config of a second brand, shown by the brand switcher. |
 | `CLICKUP_TOKEN` | Optional. Reads the cards' tags on every refresh. |
 
 ## config.json
@@ -60,6 +61,15 @@ The data is never committed. If a refresh fails, the last published data is kept
   - Slot names you can use: `creative_no, product, angle, sub_angle, concept, icp, script, format, mechanism, awareness_stage, funnel, strategist, editor, hook, batch, landing_page`. Use `-` to skip a slot.
   - If one separator can't describe the convention, rewrite `parse()` in `scripts/naming.py`.
 
+## Two brands
+
+Brand 1 uses the config above and publishes `data/latest.json`. Setting `BRAND2_CONFIG` (locally `config2.json`) adds a second brand in `data/brand2.json`, with the same password, tabs and Triple Whale key. The switcher at the top reloads the page on the other brand (`?brand=2` links straight to it); filters and saved views are kept per brand.
+
+- Each brand refreshes on its own. When one fails, it keeps its last data and the page shows a red "These numbers are old" banner with the reason (`data/brands.json`, encrypted like the rest).
+- Pulls over the API's limits (50,000 rows or 10 MB) split themselves (`whole()` in `fetch_data.py`).
+- Extra config keys: `history_start` (first day to show), `page_concepts` (landing page regex → concept, used when the ad name has none), and `naming.custom: "id-anchored"` for names built around a card id (see `scripts/naming.py`).
+- Visitor counts are exact. Triple Whale's own page estimates them on big date ranges, so it can differ by up to about 1%.
+
 ## Local commands
 
 ```bash
@@ -69,6 +79,7 @@ python3 scripts/fetch_data.py --names 60       # top ad names + whether they par
 python3 scripts/fetch_data.py                  # real refresh → public/data/latest.json
 python3 scripts/verify_tw.py                   # data vs Triple Whale: account, campaign, ad set, ad, 5 ranges
 python3 scripts/verify_app_tw.py               # the app's own totals vs Triple Whale
+                                               # add --brand 2 to fetch or verify the second brand
 ```
 
 For local runs, put `TW_API_KEY=...` in `.env` and the config in `config.json`. Both are gitignored.

@@ -58,6 +58,8 @@ def parse(name, adset="", campaign=""):
     return the same keys. Only "display" is required; anything missing shows as (untagged)."""
     if CFG.get("custom") == "adset-reader":
         return parse_free_text(name, adset, campaign)
+    if CFG.get("custom") == "id-anchored":
+        return parse_id_anchored(name, adset)
     src = {"ad": name, "adset": adset, "campaign": campaign}.get(CFG.get("source", "ad"), name)
     n = clean(src)
     slots = CFG.get("slots") or []
@@ -77,6 +79,45 @@ def parse(name, adset="", campaign=""):
     ks = CFG.get("key_slot")
     if ks and out.get(ks):
         out["creative_key"] = re.sub(r"\W+", "", str(out[ks])).upper()
+    return out
+
+
+# ---- Long names built around a card id, whose title may itself contain dashes:
+#   <prefix> - <title> - <concept> - <audience> - <stage> - <format> - <code> - <id>.v1 - <strategist> - <hook> - <editor> - <type> ...
+# The id slot is found first and the others are read by their distance from it. Config -> naming:
+#   "custom": "id-anchored",
+#   "before": ["concept", "icp", "funnel", "format", "batch"]   the slots just before the id
+#   "before_by_prefix": {"<prefix>": [...]}                     where one prefix uses them differently
+#   "after": ["strategist", "hook", "editor"]                   the slots just after it
+#   "adset": "<regex with named groups>"                        read when the ad name has no id
+ID_SLOT = re.compile(r"^(?:[a-z]{2,4}-)?(?:vv|im)?([a-z0-9]{4,14})\.v\d+$", re.I)
+
+
+def parse_id_anchored(name, adset=""):
+    n = clean(name)
+    parts = [p.strip() for p in re.split(r"\s+[-|_]\s+|(?<=[a-z])-\s+", n)]
+    out = {"display": n}
+    k = next((i for i, p in enumerate(parts) if ID_SLOT.match(p)), None)
+    pre = (CFG.get("before_by_prefix") or {}).get(parts[0].lower()) or CFG.get("before") or []
+    if k is None or k < len(pre) + 2:
+        m = re.search(CFG["adset"], adset or "", re.I) if CFG.get("adset") else None
+        for field, v in (m.groupdict() if m else {}).items():
+            if field in FIELDS and _value(field, v):
+                out[field] = _value(field, v)
+        return out
+    junk = {x.lower() for x in CFG.get("not_names") or []}
+    out["creative_no"] = ID_SLOT.match(parts[k]).group(1).lower()
+    pairs = list(zip(pre, parts[k - len(pre):k])) + list(zip(CFG.get("after") or [], parts[k + 1:]))
+    for field, v in pairs:
+        val = _value(field, v) if field in FIELDS else None
+        if val and field == "hook":   # "H01(B)", "HO2", "H04- <editor>" -> H01B, H02, H04
+            m = re.match(r"([HSV])[O0]?(\d{1,3})\s*\(?([A-C])?\b", val, re.I) or re.match(r"(Cut)()([A-Z])\b", val, re.I)
+            val = (f"{m.group(1).upper()}{int(m.group(2)):02d}{(m.group(3) or '').upper()}" if m.group(2) else val) if m else None
+        if val and not (field in PEOPLE and (val.lower() in junk or not val.isalpha())):
+            out[field] = val
+    title = " - ".join(parts[1:k - len(pre)])
+    out["display"] = " - ".join(x for x in (title, out.get("hook")) if x) or n
+    out["structured"] = True
     return out
 
 

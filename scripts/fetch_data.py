@@ -61,7 +61,13 @@ def load_env():
                 os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
-def config():
+def config(brand="1"):
+    """The settings of one brand. Brand 1 is the main config below; brand 2 is the secret BRAND2_CONFIG
+    (locally ./config2.json), or None when it isn't set up."""
+    if str(brand) != "1":
+        f = ROOT / f"config{brand}.json"
+        raw = os.environ.get(f"BRAND{brand}_CONFIG", "").strip() or (f.read_text(encoding="utf-8") if f.exists() else "")
+        return json.loads(raw) if raw else None
     # GitHub secrets cap at 48 KB, so a big config is stored as "xz:" + base64(xz(json)),
     # split across DASHBOARD_CONFIG, DASHBOARD_CONFIG_2, DASHBOARD_CONFIG_3 (joined in order).
     raw = "".join(os.environ.get(n, "") for n in ("DASHBOARD_CONFIG", "DASHBOARD_CONFIG_2", "DASHBOARD_CONFIG_3"))
@@ -107,6 +113,25 @@ def sql(shop, query, start, end, key, tries=4):
     return []
 
 
+CAP = 50_000   # the API returns at most this many rows, without saying it cut any
+
+
+def whole(fetch, col, parts=1, part=0):
+    """All rows of a query, however big. fetch(cond) runs it with an extra condition; when the answer is
+    over the API's limits (50,000 rows, or 10 MB = error 396) it is asked for in 4 groups, by a hash of
+    col, so no row is missed or counted twice."""
+    try:
+        rows = fetch(f"AND ifNull(cityHash64({col}), 0) % {parts} = {part}" if parts > 1 else "")
+        if len(rows) < CAP:
+            return rows
+    except RuntimeError as e:
+        if "Code: 396" not in str(e):
+            raise
+    if parts >= 1024:
+        raise RuntimeError("a query is over the size limit even when split")
+    return [r for k in range(4) for r in whole(fetch, col, parts * 4, part + k * parts)]
+
+
 def n(v):
     try:
         return float(v or 0)
@@ -139,21 +164,24 @@ def landing(url):
 def pull(c, key, start, end):
     """Daily per-ad Meta rows, per-ad details, and each ad's first spend day."""
     shop, s, e = c["shop"], start.isoformat(), end.isoformat()
-    daily, d = [], start
-    while d <= end:
-        x = min(d + timedelta(days=6), end)
+    def daily_rows(d, x):
         a, b = d.isoformat(), x.isoformat()
-        daily += sql(shop, f"""
+        return whole(lambda cond: sql(shop, f"""
             SELECT if(toString(ad_id) IN ('', '0', '(not set)'), concat('(not set)|', toString(campaign_id)), toString(ad_id)) AS ad, toString(event_date) AS d, sum(spend) AS spend,
                    sum(channel_reported_conversion_value) AS meta_rev, sum(channel_reported_conversions) AS meta_orders,
                    sum(order_revenue) AS px_rev, sum(orders_quantity) AS px_orders,
                    sum(new_customer_order_revenue) AS nc_rev, sum(new_customer_orders) AS nc_orders,
                    sum(new_visitors) AS nv, sum(unique_visitors) AS vis,
                    sum(impressions) AS imps, sum(clicks) AS clk, sum(outbound_clicks) AS oclk
-            FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{a}' AND '{b}'
-            GROUP BY ad, d HAVING spend > 0 OR meta_rev > 0 OR px_rev > 0 OR px_orders > 0 OR nc_orders > 0 OR meta_orders > 0 OR imps > 0 OR clk > 0 OR vis > 0""", a, b, key)
+            FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{a}' AND '{b}' {cond}
+            GROUP BY ad, d HAVING spend > 0 OR meta_rev > 0 OR px_rev > 0 OR px_orders > 0 OR nc_orders > 0 OR meta_orders > 0 OR imps > 0 OR clk > 0 OR vis > 0""", a, b, key), "toString(ad_id)")
+
+    daily, d = [], start
+    while d <= end:
+        x = min(d + timedelta(days=6), end)
+        daily += daily_rows(d, x)
         d = x + timedelta(days=1)
-    ads = sql(shop, f"""
+    ads = whole(lambda cond: sql(shop, f"""
         SELECT if(toString(ad_id) IN ('', '0', '(not set)'), concat('(not set)|', toString(campaign_id)), toString(ad_id)) AS ad, argMax(ad_name, event_date) AS name, argMax(adset_name, event_date) AS adset,
                argMax(campaign_name, event_date) AS campaign, replaceOne(toString(argMax(account_id, event_date)), 'act_', '') AS account,
                argMax(toString(campaign_id), event_date) AS camp_id, argMax(toString(adset_id), event_date) AS set_id,
@@ -163,29 +191,30 @@ def pull(c, key, start, end):
                argMaxIf(destination_url, event_date, destination_url != '') AS dest,
                argMax(ad_type, event_date) AS kind, sum(spend) AS total,
                sum(orders_quantity) AS px_o, sum(order_revenue) AS px_r, sum(unique_visitors) AS px_v
-        FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{s}' AND '{e}'
-        GROUP BY ad""", s, e, key)
+        FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{s}' AND '{e}' {cond}
+        GROUP BY ad""", s, e, key), "toString(ad_id)")
     # Every ad with any row, revenue on days without spend included. Triple Whale only returns those
     # pixel-only rows when the query reads a pixel column, hence px_o / px_r / px_v above (12/15).
-    first = sql(shop, f"""
+    first = whole(lambda cond: sql(shop, f"""
         SELECT toString(ad_id) AS ad, toString(minIf(event_date, spend > 0)) AS first_day
         FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{LOOKBACK}' AND '{e}'
-          AND ad_id IN (SELECT DISTINCT ad_id FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{s}' AND '{e}' AND spend > 0)
-        GROUP BY ad""", LOOKBACK, e, key)
+          AND ad_id IN (SELECT DISTINCT ad_id FROM pixel_joined_tvf() WHERE {META} AND event_date BETWEEN '{s}' AND '{e}' AND spend > 0) {cond}
+        GROUP BY ad""", LOOKBACK, e, key), "toString(ad_id)")
     # Visitors, one row per (day, ad, visitor). Triple Whale counts unique visitors as distinct people
     # inside whatever is being looked at, so they cannot be added up across days or ads. sessions_table
     # reproduces Triple Whale's figures exactly (checked 12/15 at channel, ad and day level); the dashboard
     # counts distinct visitors from these rows for any set of ads and dates.
-    vis, d = [], start
-    while d <= end:
-        x = min(d + timedelta(days=1), end)   # 2 days a query: the API caps results at 50,000 rows
-        a, b = d.isoformat(), x.isoformat()
-        vis += sql(shop, f"""
+    def visitor_rows(day):
+        a = day.isoformat()
+        return whole(lambda cond: sql(shop, f"""
             SELECT toString(event_date) AS d, toString(ad_id) AS ad, toString(campaign_id) AS c, toString(adset_id) AS s,
                    cityHash64(triple_id) AS v, max(is_new_visitor) AS nw
-            FROM sessions_table WHERE channel = 'facebook-ads' AND event_date BETWEEN '{a}' AND '{b}'
-            GROUP BY d, ad, c, s, v""", a, b, key)
-        d = x + timedelta(days=1)
+            FROM sessions_table WHERE channel = 'facebook-ads' AND event_date = '{a}' {cond}
+            GROUP BY d, ad, c, s, v""", a, a, key), "triple_id")
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as pool:
+        vis = [r for rows in pool.map(visitor_rows, [start + timedelta(days=i) for i in range((end - start).days + 1)]) for r in rows]
     return daily, ads, {r["ad"]: str(r["first_day"])[:10] for r in first}, vis
 
 
@@ -329,9 +358,10 @@ def finalize_tags(c, tags, rows, gk=None):
     names = [a.get("name") or "" for a in rows]
     # The number in the ad name, then the script link (config), then the number in the ad set name.
     task = task_of(names) or (c.get("creative_tasks") or {}).get(gk) or task_of([], [a.get("adset") for a in rows])
-    if task:
+    if task and (c.get("task_tags") or c.get("task_sheet")):
         t["task_id"] = task
-    if t.get("concept"):
+    named = (c.get("naming") or {}).get("custom") == "id-anchored"   # these names state the concept outright
+    if t.get("concept") and not named:
         t["adset_label"] = t.pop("concept")
     page = next((landing(a.get("dest")) for a in rows if a.get("dest")), None) or ""
     for rx, prod in c.get("product_pages") or []:
@@ -350,6 +380,8 @@ def finalize_tags(c, tags, rows, gk=None):
             t[k] = v
     if not (c.get("task_tags") or {}).get(task, {}).get("concept"):
         t["concept"] = (c.get("concept_from_product") or {}).get(t.get("product")) or t.get("concept")
+    if not t.get("concept"):   # the pain point the landing page is about, where the page name says it
+        t["concept"] = next((v for rx, v in c.get("page_concepts") or [] if re.search(rx, page, re.I)), None)
     return t
 
 
@@ -614,61 +646,79 @@ def names(c, key, end, limit):
     print(f"\n{ok / tot:.0%} of this spend parses with the current naming config (OK = parsed).")
 
 
-def main():
-    load_env()
-    c = config()
-    load_cards(c)
+def refresh(brand, c, key, start, end, out):
+    """Pull and build one brand's file. Returns its line for brands.json, or None if there is nothing to show."""
     global WINDOW, META
-    w = c.get("attribution_window") or WINDOW
+    w = c.get("attribution_window") or "1_day"
     if not re.fullmatch(r"\d+_days?|lifetime", w):
         sys.exit(f"bad attribution_window {w!r}")
-    WINDOW, META = w, META.replace("'1_day'", f"'{w}'")
+    META = META.replace(f"'{WINDOW}'", f"'{w}'")
+    WINDOW = w
+    if c.get("history_start"):   # the first day worth showing, when the ad account was connected later
+        start = max(start, date.fromisoformat(c["history_start"]))
+    target = out / ("latest.json" if brand == "1" else f"brand{brand}.json")
+    info = {"id": brand, "name": c["name"], "ok": True, "reason": ""}
+    # The repo is public, so its Actions logs are too: on CI, keep brand, shop and account details out.
+    public = bool(os.environ.get("GITHUB_ACTIONS"))
+    hide = lambda t: t.replace(c["shop"], "***").replace(c["name"], "***") if public else t
+    print(f"== brand {brand}: {start} -> {end}" if public else f"== {c['name']} ({c['shop']}) {start} -> {end}", flush=True)
+    try:
+        load_cards(c)
+        daily, ads, first, vis = pull(c, key, start, end)
+        if not daily or not ads:
+            raise RuntimeError("no Meta rows")
+        m = build(c, daily, ads, first, start, end, vis)
+        target.write_text(json.dumps(m, separators=(",", ":"), default=str))
+        s = sum(a["metrics"]["spend"] for a in m["ads"]) or 1
+        cov = {k: sum(a["metrics"]["spend"] for a in m["ads"] if a.get(k)) / s for k in ("concept", "angle", "format", "strategist", "product", "landing_page")}
+        if public:
+            print(f"  refreshed: {len(m['ads'])} creatives, {target.stat().st_size / 1e6:.1f} MB", flush=True)
+        else:
+            print(f"  {len(m['ads'])} creatives from {len(ads)} ads · spend ${s:,.0f} · ROAS {m['baseline']['roas']:.2f} · "
+                  f"{target.stat().st_size / 1e6:.1f} MB · accounts {', '.join(m['ad_accounts'])}", flush=True)
+            for k, v in sorted(m["account_spend"].items()):
+                print(f"  {k}: ${v:,.0f}", flush=True)
+            print("  tagged share of spend: " + ", ".join(f"{k} {v:.0%}" for k, v in cov.items()), flush=True)
+        return info
+    except Exception as err:
+        print(f"::warning::Brand {brand} not refreshed: {hide(str(err))[:300]}", flush=True)
+        info.update(ok=False, reason="Triple Whale denied access" if " 403 " in str(err) or " 401 " in str(err) else "The last refresh failed")
+        url = os.environ.get("LIVE_DATA_URL")
+        try:
+            raw = urllib.request.urlopen(url.replace("latest.json", target.name), timeout=60).read() if url else b"{}"
+            if json.loads(raw).get("encrypted"):
+                target.write_bytes(raw)
+                print("  keeping the last published data", flush=True)
+                return info
+        except Exception as e2:
+            print(f"  no earlier data to keep: {str(e2)[:120]}", flush=True)
+        return None
+
+
+def main():
+    load_env()
+    only = sys.argv[sys.argv.index("--brand") + 1] if "--brand" in sys.argv else None
+    brands = {b: c for b in ("1", "2") if (not only or b == only) for c in [config(b)] if c}
     key = os.environ.get("TW_API_KEY")
     if not key:
         sys.exit("TW_API_KEY is not set")
     # Latest full day in US time (shops report in their own US time zone).
     end = (datetime.now(timezone.utc) - timedelta(hours=8)).date() - timedelta(days=1)
     if "--check" in sys.argv:
-        return check(c, key, end)
+        return [check(c, key, end) for c in brands.values()]
     if "--names" in sys.argv:
         i = sys.argv.index("--names")
-        return names(c, key, end, sys.argv[i + 1] if len(sys.argv) > i + 1 else 60)
+        return [names(c, key, end, sys.argv[i + 1] if len(sys.argv) > i + 1 else 60) for c in brands.values()]
     end = end + timedelta(days=1)   # include today's partial day in the full refresh
     start = end - timedelta(days=WINDOW_DAYS - 1)
     out = ROOT / "public" / "data"
     out.mkdir(parents=True, exist_ok=True)
-    # The repo is public, so its Actions logs are too: on CI, keep brand, shop and account details out.
-    public = bool(os.environ.get("GITHUB_ACTIONS"))
-    hide = lambda t: t.replace(c["shop"], "***").replace(c["name"], "***") if public else t
-    print(f"== {start} -> {end}" if public else f"== {c['name']} ({c['shop']}) {start} -> {end}", flush=True)
-    try:
-        daily, ads, first, vis = pull(c, key, start, end)
-        if not daily or not ads:
-            raise RuntimeError("no Meta rows")
-        m = build(c, daily, ads, first, start, end, vis)
-        (out / "latest.json").write_text(json.dumps(m, separators=(",", ":"), default=str))
-        s = sum(a["metrics"]["spend"] for a in m["ads"])
-        cov = {k: sum(a["metrics"]["spend"] for a in m["ads"] if a.get(k)) / s for k in ("concept", "angle", "format", "strategist", "product", "landing_page")}
-        if public:
-            print(f"  refreshed: {len(m['ads'])} creatives", flush=True)
-        else:
-            print(f"  {len(m['ads'])} creatives from {len(ads)} ads · spend ${s:,.0f} · ROAS {m['baseline']['roas']:.2f} · "
-                  f"{(out / 'latest.json').stat().st_size / 1e6:.1f} MB · accounts {', '.join(m['ad_accounts'])}", flush=True)
-            for k, v in sorted(m["account_spend"].items()):
-                print(f"  {k}: ${v:,.0f}", flush=True)
-            print("  tagged share of spend: " + ", ".join(f"{k} {v:.0%}" for k, v in cov.items()), flush=True)
-    except Exception as err:
-        print(f"::warning::Dashboard data not refreshed: {hide(str(err))[:300]}", flush=True)
-        url = os.environ.get("LIVE_DATA_URL")
-        try:
-            raw = urllib.request.urlopen(url, timeout=60).read() if url else b"{}"
-            if json.loads(raw).get("encrypted"):
-                (out / "latest.json").write_bytes(raw)
-                print("  keeping the last published data", flush=True)
-                return
-        except Exception as e2:
-            print(f"  no earlier data to keep: {str(e2)[:120]}", flush=True)
-        sys.exit(1)
+    # One brand failing never stops the other: it keeps its last published data and says so on the page.
+    done = {b: refresh(b, c, key, start, end, out) for b, c in brands.items()}
+    (out / "brands.json").write_text(json.dumps({"generated_at": datetime.now(timezone.utc).isoformat(),
+                                                 "brands": [i for i in done.values() if i]}))
+    if not done.get("1", True) or not any(done.values()):
+        sys.exit(1)   # nothing to publish for the main page: leave the live site as it is
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import Attribution, { CreativeTagStrip } from "./Attribution.jsx";
 import { openExternal, adsManagerUrl, setBrand } from "./links.js";
 import { initVisitors, countVisitors, entriesForAds, hasVisitors } from "./visitors.js";
 import AdPreview, { PlayBadge, playable } from "./AdPreview.jsx";
+import { BRAND, bk, brandFile, goToBrand } from "./brand";
 import { useEffect, useMemo, useState } from "react";
 import {
   BarChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
@@ -624,7 +625,7 @@ function multiGroupBy(ads, dims) {
 const KEY_STORE = `creative_dash_key_v1:${window.location.pathname}`;
 // Repo that holds data/mappings.json (set at build time from the GitHub repo, see deploy.yml).
 const REPO = import.meta.env.VITE_GITHUB_REPO || "";
-const MAPPINGS_PATH = "data/mappings.json";
+const MAPPINGS_PATH = BRAND === "1" ? "data/mappings.json" : `data/mappings-${BRAND}.json`;
 // "Refresh now": starts the repo's Refresh and deploy workflow with the GitHub token this browser
 // already keeps for saving mappings. The token needs Actions: write on this repo. New data is live
 // once the workflow finishes, usually in about 5 minutes.
@@ -661,6 +662,45 @@ function RefreshButton() {
       </button>
       {st.msg && st.s !== "busy" && <span style={{ fontSize: 11, color: st.s === "err" ? "#FCA5A5" : "rgba(246,244,240,0.85)" }}>{st.msg}</span>}
     </span>
+  );
+}
+// Brand names and each one's last refresh result (encrypted like the data). Switching brand reloads
+// the page, so nothing from one brand (filters, dates, counts) can carry over into the other.
+function useBrands(manifest) {
+  const [info, setInfo] = useState(null);
+  useEffect(() => {
+    if (!manifest) return;
+    (async () => {
+      try {
+        let b = await (await fetch(`${import.meta.env.BASE_URL}data/brands.json?t=${Date.now()}`, { cache: "no-store" })).json();
+        if (b.encrypted) b = await decryptManifest(b, null, loadSavedKey());
+        setInfo(b);
+      } catch { setInfo(null); }
+    })();
+  }, [manifest]);
+  return info;
+}
+function BrandSwitch({ info, name }) {
+  const list = info?.brands || [];
+  if (list.length < 2) return <div style={{ fontFamily: "var(--font-heading)", fontSize: 26, fontWeight: 700, letterSpacing: -0.3, whiteSpace: "nowrap" }}>{name}</div>;
+  return (
+    <div role="group" aria-label="Brand" style={{ display: "flex", gap: 4, background: "rgba(246,244,240,0.10)", border: "1px solid rgba(246,244,240,0.22)", borderRadius: 10, padding: 4 }}>
+      {list.map(b => (
+        <button key={b.id} aria-pressed={b.id === BRAND} onClick={() => { if (b.id !== BRAND) goToBrand(b.id); }}
+          style={{ fontFamily: "var(--font-heading)", fontSize: 20, fontWeight: 700, letterSpacing: -0.3, whiteSpace: "nowrap", border: "none", borderRadius: 7, padding: "5px 14px", cursor: "pointer",
+            background: b.id === BRAND ? "var(--d-cream)" : "transparent", color: b.id === BRAND ? "var(--d-green)" : "inherit" }}>{b.name}</button>
+      ))}
+    </div>
+  );
+}
+function StaleBanner({ info, manifest }) {
+  const me = (info?.brands || []).find(b => b.id === BRAND);
+  const at = new Date(manifest.generated_at), hours = (Date.now() - at) / 36e5;
+  if (!(me && !me.ok) && hours < 14) return null;
+  return (
+    <div role="alert" style={{ marginBottom: 16, padding: "12px 16px", background: "#FEF2F2", border: "1px solid #FCA5A5", borderRadius: 10, color: "#991B1B", fontSize: 13, lineHeight: 1.5 }}>
+      <b>These numbers are old.</b> Last updated {at.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}. {me && !me.ok ? `${me.reason}, so the page is showing the last good data.` : "No refresh has worked since then."}
+    </div>
   );
 }
 const b64bytes = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -719,6 +759,7 @@ export default function Dashboard() {
   const [error, setError] = useState(null);
   const [locked, setLocked] = useState(null); // encrypted payload waiting for the password
   const [tab, setTab] = useState("Overview");
+  const brandInfo = useBrands(manifest);
 
   // Win Rate state
   const [wrFormat, setWrFormat] = useState("blended");
@@ -772,18 +813,18 @@ export default function Dashboard() {
   // A list of products; empty = all products. Any number can be on at once.
   const [productSel, setProductSel] = useState(() => {
     try {
-      const v = JSON.parse(localStorage.getItem("cb_products") || "null");
+      const v = JSON.parse(localStorage.getItem(bk("cb_products")) || "null");
       if (Array.isArray(v)) return v;
-      const old = localStorage.getItem("cb_product"); // the single-product setting from before
+      const old = (BRAND === "1" ? localStorage.getItem("cb_product") : null); // the single-product setting from before
       return old && old !== "All" ? [old] : [];
     } catch { return []; }
   });
-  useEffect(() => { try { localStorage.setItem("cb_products", JSON.stringify(productSel)); } catch {} }, [productSel]);
+  useEffect(() => { try { localStorage.setItem(bk("cb_products"), JSON.stringify(productSel)); } catch {} }, [productSel]);
   // "Ads by" filter: whose ads to show (the strategist tag). "" stands for ads with nobody's name on them.
   const [whoSel, setWhoSel] = useState(() => {
-    try { const v = JSON.parse(localStorage.getItem("cb_strategists") || "null"); return Array.isArray(v) ? v : []; } catch { return []; }
+    try { const v = JSON.parse(localStorage.getItem(bk("cb_strategists")) || "null"); return Array.isArray(v) ? v : []; } catch { return []; }
   });
-  useEffect(() => { try { localStorage.setItem("cb_strategists", JSON.stringify(whoSel)); } catch {} }, [whoSel]);
+  useEffect(() => { try { localStorage.setItem(bk("cb_strategists"), JSON.stringify(whoSel)); } catch {} }, [whoSel]);
   const toggleWho = (p) => setWhoSel(sel => (sel.includes(p) ? sel.filter(x => x !== p) : [...sel, p]));
   // Both top filters at once: the chosen products AND the chosen people.
   const inTopFilters = (a) => (!productSel.length || productSel.includes(a?.product)) && (!whoSel.length || whoSel.includes(a?.strategist || ""));
@@ -796,7 +837,7 @@ export default function Dashboard() {
   const closeModal = () => setModalState(s => ({ ...s, open: false }));
 
   useEffect(() => {
-    fetch(`${import.meta.env.BASE_URL}data/latest.json?t=${Date.now()}`, { cache: "no-store" })
+    fetch(`${import.meta.env.BASE_URL}data/${brandFile(BRAND)}?t=${Date.now()}`, { cache: "no-store" })
       .then(r => {
         if (!r.ok) throw new Error(`${r.status}: ${r.statusText}`);
         return r.json();
@@ -1183,18 +1224,18 @@ export default function Dashboard() {
       <header style={{ background: "var(--d-green)", color: "var(--d-cream)", padding: "18px 24px", marginBottom: 24 }}>
         <div style={{ maxWidth: 1280, margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 20, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 18, flexWrap: "wrap" }}>
-            <div style={{ fontFamily: "var(--font-heading)", fontSize: 26, fontWeight: 700, letterSpacing: -0.3, whiteSpace: "nowrap" }}>{manifest.brand?.name}</div>
+            <BrandSwitch info={brandInfo} name={manifest.brand?.name} />
             <span style={{ width: 1, height: 36, background: "rgba(246,244,240,0.22)" }} />
             <div>
               <div style={{ fontFamily: "var(--font-heading)", fontSize: 22, fontWeight: 600, letterSpacing: -0.2, lineHeight: 1.1 }}>Creative Performance</div>
-              <div style={{ fontSize: 11, color: "rgba(246,244,240,0.65)", marginTop: 3, letterSpacing: 0.3 }}>Meta only · updated about every 3 hours</div>
+              <div style={{ fontSize: 11, color: "rgba(246,244,240,0.65)", marginTop: 3, letterSpacing: 0.3 }}>Meta only · updated about every 4 hours</div>
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {[
               ["Data", `${manifest.period.start.slice(0, 10)} → ${manifest.period.end.slice(0, 10)}`],
               ["Creatives", ads.length.toLocaleString()],
-              ["Revenue", "Meta-reported"],
+              ["Revenue", "Triple Whale"],
               ["Refreshed", new Date(manifest.generated_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })],
             ].map(([k, v]) => (
               <div key={k} style={{ background: "rgba(246,244,240,0.10)", border: "1px solid rgba(246,244,240,0.22)", borderRadius: 999, padding: "6px 12px", fontSize: 11 }}>
@@ -1207,6 +1248,7 @@ export default function Dashboard() {
       </header>
       <div style={{ maxWidth: 1280, margin: "0 auto", padding: "0 24px 40px" }}>
 
+        <StaleBanner info={brandInfo} manifest={manifest} />
         {manifest.scope_note && (
           <details style={{ marginBottom: 16, padding: "10px 14px", background: "#fff", border: "1px solid var(--d-line)", borderRadius: 10 }}>
             <summary style={{ fontSize: 12, fontWeight: 600, color: "var(--d-green)", cursor: "pointer" }}>
@@ -2207,7 +2249,7 @@ const BUILTIN_VIEWS = [
   { name: "Format › Awareness", v: { r: [["format", []], ["awareness_stage", []]], m: "spend" } },
   { name: "ICP › Angle", v: { r: [["icp", []], ["angle", []]], m: "spend" } },
 ];
-const SAVED_KEY = "nr-analysis-views";
+const SAVED_KEY = bk("nr-analysis-views");
 const loadSaved = () => { try { return JSON.parse(localStorage.getItem(SAVED_KEY) || "[]"); } catch { return []; } };
 
 function ViewBar({ viewOf, applyView, encodeView }) {
