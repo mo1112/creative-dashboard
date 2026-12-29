@@ -51,6 +51,41 @@ def watched_tags(c):
             for k, r in (w.get("rows") or {}).items()}
 
 
+def apply_watched(tags, gk, watched):
+    """Watched labels win over the name, except the funnel stage the team wrote in the name."""
+    seen = watched.get(hashlib.sha1(gk.encode()).hexdigest()[:10]) or {}
+    tags.update({k: v for k, v in seen.items() if k in DIMS or k == "format" or (k == "funnel" and not tags.get("funnel"))})
+    return bool(seen)
+
+
+def one_spelling(out):
+    """One spelling per tag value: the one with the most spend."""
+    for k in DIMS:
+        best = defaultdict(Counter)
+        sk = lambda v: re.sub(r"\W+", "", str(v).lower())
+        for a in out:
+            if a.get(k):
+                best[sk(a[k])][a[k]] += a["metrics"]["spend"]
+        for a in out:
+            if a.get(k):
+                a[k] = best[sk(a[k])].most_common(1)[0][0]
+
+
+def retag(target, c):
+    """After a failed refresh: put the current watched labels on the last published data. The numbers and
+    their date stay as they were. Leaves readable JSON for encrypt_data.py, like a normal refresh does."""
+    import base64, gzip
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    e = json.loads(target.read_bytes())
+    key = hashlib.pbkdf2_hmac("sha256", os.environ["DASHBOARD_PASSWORD"].encode(), base64.b64decode(e["salt"]), e["iterations"], 32)
+    m = json.loads(gzip.decompress(AESGCM(key).decrypt(base64.b64decode(e["iv"]), base64.b64decode(e["data"]), None)))
+    watched = watched_tags(c)
+    n_done = sum(apply_watched(a, a["creative_key"], watched) for a in m["ads"])
+    one_spelling(m["ads"])
+    target.write_text(json.dumps(m, separators=(",", ":"), default=str))
+    return n_done
+
+
 def task_of(names, adsets=()):
     """The task id of a creative: from its ad names first, then from its ad set names."""
     for text in [*names, *adsets]:
@@ -469,9 +504,7 @@ def build(c, daily, ads, first, start, end, vis=()):
         # Hand labels from creative teardowns (config.json -> "creative_tags", keyed by creative_key) win over the name.
         tags.update({k: v for k, v in ((c.get("creative_tags") or {}).get(gk) or {}).items() if k in DIMS and v})
         tags = finalize_tags(c, tags, rows, gk)
-        seen_tags = watched.get(hashlib.sha1(gk.encode()).hexdigest()[:10]) or {}
-        # Watched labels win over the name, except the funnel stage the team wrote in the name.
-        tags.update({k: v for k, v in seen_tags.items() if k in DIMS or (k == "funnel" and not tags.get("funnel"))})
+        apply_watched(tags, gk, watched)
         ids = [a["ad"] for a in rows]
         # dd rows: [day, spend, rev, orders, nc_rev, nc_orders, new_visitors, visitors, impressions, clicks,
         #           meta_rev, meta_orders, outbound_clicks]. Revenue and orders are Triple Whale's (Triple
@@ -553,15 +586,7 @@ def build(c, daily, ads, first, start, end, vis=()):
                                  else f"Too new (< {MATURE_DAYS} days)")}
         out.append(rec)
 
-    for k in DIMS:   # one spelling per value: the one with the most spend
-        best = defaultdict(Counter)
-        sk = lambda v: re.sub(r"\W+", "", str(v).lower())
-        for a in out:
-            if a.get(k):
-                best[sk(a[k])][a[k]] += a["metrics"]["spend"]
-        for a in out:
-            if a.get(k):
-                a[k] = best[sk(a[k])].most_common(1)[0][0]
+    one_spelling(out)
     out.sort(key=lambda a: -a["metrics"]["spend"])
     for i, a in enumerate(out, 1):
         a["spend_rank"] = i
@@ -702,6 +727,12 @@ def refresh(brand, c, key, start, end, out):
             if json.loads(raw).get("encrypted"):
                 target.write_bytes(raw)
                 print("  keeping the last published data", flush=True)
+                if watched_tags(c) and os.environ.get("DASHBOARD_PASSWORD"):
+                    try:
+                        print(f"  put the watched labels on {retag(target, c)} creatives in it", flush=True)
+                    except Exception as e3:
+                        target.write_bytes(raw)
+                        print(f"  could not relabel it: {type(e3).__name__}", flush=True)
                 return info
         except Exception as e2:
             print(f"  no earlier data to keep: {str(e2)[:120]}", flush=True)
