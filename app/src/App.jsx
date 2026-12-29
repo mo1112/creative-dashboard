@@ -1255,13 +1255,13 @@ export default function Dashboard() {
       <div style={{ maxWidth: 1280, margin: "0 auto", padding: "0 24px 40px" }}>
 
         <StaleBanner info={brandInfo} manifest={manifest} />
-        {manifest.scope_note && (
-          {manifest.visitors?.exact_to && (
+        {manifest.visitors?.exact_to && (
           <div style={{ background: "#FFFBEB", border: "1px solid #FCD34D", borderRadius: 10, padding: "10px 16px", marginBottom: 16, fontSize: 13, color: "#92400E" }}>
             <strong>New visitor % reads a little low after {manifest.visitors.exact_to}.</strong> Triple Whale is only giving daily visitor counts, so repeat visitors are counted again. Spend, revenue and NCROAS are not affected.
           </div>
         )}
-        <details style={{ marginBottom: 16, padding: "10px 14px", background: "#fff", border: "1px solid var(--d-line)", borderRadius: 10 }}>
+        {manifest.scope_note && (
+          <details style={{ marginBottom: 16, padding: "10px 14px", background: "#fff", border: "1px solid var(--d-line)", borderRadius: 10 }}>
             <summary style={{ fontSize: 12, fontWeight: 600, color: "var(--d-green)", cursor: "pointer" }}>
               About this data <span style={{ fontWeight: 400, color: "var(--d-muted)" }}>· {manifest.attribution?.primary ?? "—"} · {(manifest.ad_accounts || []).length || 1} ad account{(manifest.ad_accounts || []).length === 1 ? "" : "s"}{manifest.account_spend ? ": " + Object.entries(manifest.account_spend).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${fmt(v)}`).join(" · ") : ""}</span>
             </summary>
