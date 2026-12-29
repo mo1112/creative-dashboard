@@ -7,6 +7,9 @@ import { countVisitors, entriesForCreatives, hasVisitors } from "./visitors.js";
 //   [dayIdx, spend, rev, orders, nc_rev, nc_orders, new_visitors, visitors, impressions, clicks, ...]
 
 const money = v => (v == null ? "—" : `$${Math.round(v).toLocaleString()}`);
+// Spend line: its own $ scale on the left, so its shape reads against the ratio lines.
+const SPEND_COLOR = "#4D7C3A";
+
 const x2 = v => (v == null ? "—" : `${v.toFixed(2)}x`);
 const pct = v => (v == null ? "—" : `${v.toFixed(1)}%`);
 
@@ -75,17 +78,22 @@ export function groupRows(rows, gran) {
   return [...m.values()].sort((a, b) => (a.date < b.date ? 1 : -1)).map(derive);
 }
 
-// Metrics the chart can plot (each on its own scale, like Moby's metric picker).
+// Metrics the chart can plot (each on its own scale, like Moby's metric picker), in the order they show
+// everywhere: spend (drawn on the left axis), NCROAS, new visitors, ROAS, revenue, then the rest.
 export const DAILY_METRICS = [
+  { key: "spend", label: "Spend", color: SPEND_COLOR, fmt: v => money(v) },
+  { key: "ncroas", label: "NCROAS", color: "#0ea5e9", fmt: v => `${v.toFixed(2)}x`, nc: true },
   { key: "nvp", label: "% New Vis.", color: "#ca8a04", fmt: v => `${v.toFixed(1)}%` },
   { key: "roas", label: "ROAS", color: "#1F5FD0", fmt: v => `${v.toFixed(2)}x` },
-  { key: "ncroas", label: "NCROAS", color: "#0ea5e9", fmt: v => `${v.toFixed(2)}x`, nc: true },
-  { key: "cpa", label: "CPA", color: "#d97706", fmt: v => `$${v.toFixed(0)}` },
-  { key: "cpc", label: "CPC", color: "#16a34a", fmt: v => `$${v.toFixed(2)}` },
-  { key: "ctr", label: "CTR", color: "#9333ea", fmt: v => `${v.toFixed(2)}%` },
+  { key: "rev", label: "Revenue", color: "#dc2626", fmt: v => money(v) },
+  { key: "nc_rev", label: "NC rev", color: "#0891b2", fmt: v => money(v), nc: true },
+  { key: "orders", label: "Orders", color: "#7c3aed", fmt: v => Math.round(v).toLocaleString() },
   { key: "cvr", label: "CVR", color: "#db2777", fmt: v => `${v.toFixed(2)}%` },
-  { key: "cpm", label: "CPM", color: "#475569", fmt: v => `$${v.toFixed(2)}` },
   { key: "aov", label: "AOV", color: "#0d9488", fmt: v => `$${v.toFixed(0)}` },
+  { key: "cpa", label: "CPA", color: "#d97706", fmt: v => `$${v.toFixed(0)}` },
+  { key: "ctr", label: "CTR", color: "#9333ea", fmt: v => `${v.toFixed(2)}%` },
+  { key: "cpc", label: "CPC", color: "#16a34a", fmt: v => `$${v.toFixed(2)}` },
+  { key: "cpm", label: "CPM", color: "#475569", fmt: v => `$${v.toFixed(2)}` },
 ];
 
 // Windows this panel can re-cut itself to, counted back from the newest day in
@@ -102,8 +110,22 @@ export const DAY_WINDOWS = [
   ["all", "All time", 0],
 ];
 
-// Spend line: its own $ scale on the left, so its shape reads against the ratio lines.
-const SPEND_COLOR = "#4D7C3A";
+// Table columns, in the same order as the chart's metrics.
+const COLUMNS = [
+  { key: "spend", label: "Spend", fmt: money, style: { fontWeight: 600 } },
+  { key: "ncroas", label: "NCROAS", fmt: x2, nc: true, style: { color: "#0369a1", fontWeight: 600 } },
+  { key: "nvp", label: "% New Vis.", fmt: pct },
+  { key: "roas", label: "ROAS", fmt: x2, style: { color: "#1F5FD0", fontWeight: 600 } },
+  { key: "rev", label: "Revenue", fmt: money },
+  { key: "nc_rev", label: "NC rev", fmt: money, nc: true },
+  { key: "orders", label: "Orders", fmt: v => Math.round(v).toLocaleString() },
+  { key: "cvr", label: "CVR", fmt: pct },
+  { key: "aov", label: "AOV", fmt: money },
+  { key: "cpa", label: "CPA", fmt: money, inverse: true },
+  { key: "ctr", label: "CTR", fmt: pct, title: "Clicks ÷ impressions (Triple Whale's Clicks column)" },
+  { key: "cpc", label: "CPC", fmt: v => (v == null ? "—" : `$${v.toFixed(2)}`), inverse: true, title: "Spend ÷ clicks" },
+  { key: "cpm", label: "CPM", fmt: v => (v == null ? "—" : `$${v.toFixed(2)}`), inverse: true },
+];
 
 export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", hasNc = true, showTable = true, windowPicker = true, entries }) {
   const [win, setWin] = useState("range");
@@ -117,8 +139,8 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
     return [days[Math.max(0, last - (n - 1))], days[last]];
   }, [win, days, start, end]);
   const rows = useMemo(() => dailyRows(ads, days || [], winStart, winEnd, entries), [ads, days, winStart, winEnd, entries]);
-  const [picked, setPicked] = useState(["nvp", "ncroas"]);
-  const [showSpend, setShowSpend] = useState(true); // spend line on the left axis
+  const [picked, setPicked] = useState(["spend", "ncroas", "nvp"]);
+  const showSpend = picked.includes("spend"); // spend line on the left axis
   const [gran, setGran] = useState("day");
   const grouped = useMemo(() => groupRows(rows, gran), [rows, gran]);
   // The newest day in the data is today, still filling in until the next refresh.
@@ -140,6 +162,11 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
   const tot = rows.reduce((t, r) => { for (const k of ["spend", "rev", "orders", "nc_rev", "imps", "clicks"]) t[k] += r[k]; return t; },
     { spend: 0, rev: 0, orders: 0, nc_rev: 0, imps: 0, clicks: 0 });
   const totVis = rows._entries !== undefined && hasVisitors() ? countVisitors(rows._entries, rows._lo, rows._hi) : null;
+  const total = { ...derive({ ...tot, nv: null, vis: null }), nvp: totVis ? totVis.pct : null };
+  const metrics = DAILY_METRICS.filter(m => hasNc || !m.nc), shown = metrics.filter(m => picked.includes(m.key));
+  const rightAxes = shown.filter(m => m.key !== "spend");
+  const rank = (k) => DAILY_METRICS.findIndex(m => m.key === k);
+  const cols = COLUMNS.filter(c => hasNc || !c.nc);
   const chart = [...grouped].reverse().map(r => ({ ...r, day: gran === "month" ? r.date : r.date.slice(5) }));
   const th = { padding: "6px 8px", fontSize: 10, fontWeight: 700, color: "#6B7280", textTransform: "uppercase", textAlign: "right", position: "sticky", top: 0, background: "#fff" };
   const td = { padding: "6px 8px", fontSize: 11, textAlign: "right", borderBottom: "1px solid #F3F4F6" };
@@ -171,18 +198,8 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
         {gran !== "day" && <span style={{ fontSize: 10, color: "#9CA3AF" }}>{gran === "week" ? "Mon–Sun weeks" : "calendar months"}, clipped to the selected range · arrows = {cmpName} change</span>}
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 12px", marginBottom: 6 }}>
-        <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, cursor: "pointer", color: showSpend ? "#1F2937" : "#6B7280" }}>
-          <input type="checkbox" checked={showSpend} onChange={() => setShowSpend(v => !v)} style={{ accentColor: SPEND_COLOR }} />
-          <span style={{ fontWeight: 600, color: showSpend ? SPEND_COLOR : undefined }}>Spend</span>
-          <span style={{ color: "#6B7280" }}>{money(tot.spend)}</span>
-        </label>
-        {DAILY_METRICS.filter(m => hasNc || !m.nc).map(m => {
-          const on = picked.includes(m.key);
-          const t = m.key === "roas" ? (tot.spend ? tot.rev / tot.spend : null) : m.key === "ncroas" ? (tot.spend ? tot.nc_rev / tot.spend : null)
-            : m.key === "cpa" ? (tot.orders ? tot.spend / tot.orders : null) : m.key === "cpc" ? (tot.clicks ? tot.spend / tot.clicks : null)
-            : m.key === "ctr" ? (tot.imps ? tot.clicks / tot.imps * 100 : null) : m.key === "cvr" ? (tot.clicks ? tot.orders / tot.clicks * 100 : null)
-            : m.key === "cpm" ? (tot.imps ? tot.spend / tot.imps * 1000 : null) : m.key === "aov" ? (tot.orders ? tot.rev / tot.orders : null)
-            : m.key === "nvp" ? (totVis ? totVis.pct : null) : null;
+        {metrics.map(m => {
+          const on = picked.includes(m.key), t = total[m.key];
           return (
             <label key={m.key} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, cursor: "pointer", color: on ? "#1F2937" : "#6B7280" }}>
               <input type="checkbox" checked={on} onChange={() => setPicked(p => on ? p.filter(k => k !== m.key) : [...p, m.key])} style={{ accentColor: m.color }} />
@@ -198,7 +215,7 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
             <CartesianGrid stroke="#F0E6DD" vertical={false} />
             <XAxis dataKey="day" tick={{ fontSize: 10 }} />
             <YAxis yAxisId="l" domain={["auto", "auto"]} hide={!showSpend} width={showSpend ? 60 : 0} tick={{ fontSize: 10 }} tickFormatter={v => `$${v >= 1000 ? Math.round(v / 1000) + "K" : v}`} />
-            {DAILY_METRICS.filter(m => picked.includes(m.key)).map((m, i) => (
+            {rightAxes.map((m, i) => (
               <YAxis key={m.key} yAxisId={m.key} orientation="right" hide={i > 0} tick={{ fontSize: 10 }} tickFormatter={v => m.fmt(v)} width={i > 0 ? 0 : 52} />
             ))}
             {/* Hover box: one compact row pinned in the strip above the plot, so it never covers the lines. */}
@@ -209,18 +226,21 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
                 return (
                   <div style={{ display: "flex", gap: 10, alignItems: "baseline", whiteSpace: "nowrap", background: "rgba(255,255,255,0.96)", border: "1px solid #E5E7EB", borderRadius: 6, padding: "3px 8px", fontSize: 11, boxShadow: "0 2px 6px rgba(0,0,0,0.08)" }}>
                     <span style={{ fontWeight: 700, color: "#171512" }}>{lab}</span>
-                    {payload.map(e => {
-                      const m = DAILY_METRICS.find(x => x.label === e.name || (x.key === "roas" && e.name === roasLabel));
+                    {[...payload].sort((a, b) => rank(a.dataKey) - rank(b.dataKey)).map(e => {
+                      const m = DAILY_METRICS.find(x => x.key === e.dataKey);
                       const v = e.value == null ? "—" : m ? m.fmt(e.value) : money(e.value);
                       return <span key={e.dataKey} style={{ color: e.color }}>{e.name} <b>{v}</b></span>;
                     })}
                   </div>
                 );
               }} />
-            <Legend wrapperStyle={{ fontSize: 11 }} />
-            {showSpend && <Line yAxisId="l" dataKey="spend" name="Spend" stroke={SPEND_COLOR} strokeWidth={2} dot={{ r: 2 }} connectNulls />}
-            {DAILY_METRICS.filter(m => picked.includes(m.key) && (hasNc || !m.nc)).map(m => (
-              <Line key={m.key} yAxisId={m.key} dataKey={m.key} name={m.key === "roas" ? roasLabel : m.label} stroke={m.color} strokeWidth={2} dot={{ r: 2 }} connectNulls />
+            <Legend content={() => (
+              <div style={{ display: "flex", justifyContent: "center", flexWrap: "wrap", gap: "2px 12px", fontSize: 11 }}>
+                {shown.map(m => <span key={m.key} style={{ color: m.color }}>● {m.key === "roas" ? roasLabel : m.label}</span>)}
+              </div>
+            )} />
+            {shown.map(m => (
+              <Line key={m.key} yAxisId={m.key === "spend" ? "l" : m.key} dataKey={m.key} name={m.key === "roas" ? roasLabel : m.label} stroke={m.color} strokeWidth={2} dot={{ r: 2 }} connectNulls />
             ))}
           </ComposedChart>
         </ResponsiveContainer>
@@ -230,35 +250,18 @@ export default function DailyView({ ads, days, start, end, roasLabel = "ROAS", h
         <thead>
           <tr style={{ borderBottom: "2px solid #E5E7EB" }}>
             <th style={{ ...th, textAlign: "left" }}>{gran === "day" ? "Day" : gran === "week" ? "Week" : "Month"}</th>
-            <th style={th}>Spend</th><th style={th}>Revenue</th><th style={th}>{roasLabel}</th>
-            {hasNc && <th style={th}>NC rev</th>}{hasNc && <th style={th}>NCROAS</th>}
-            <th style={th}>Orders</th><th style={th}>CVR</th><th style={th}>AOV</th><th style={th}>CPA</th><th style={th} title="Clicks ÷ impressions (Triple Whale's Clicks column)">CTR</th><th style={th} title="Spend ÷ clicks">CPC</th><th style={th}>CPM</th><th style={th}>% New Vis.</th>
+            {cols.map(c => <th key={c.key} style={th} title={c.title}>{c.key === "roas" ? roasLabel : c.label}</th>)}
           </tr>
         </thead>
         <tbody>
           <tr style={{ background: "#F9FAFB", fontWeight: 700 }}>
             <td style={{ ...td, textAlign: "left" }}>Total ({rows.length} days{gran !== "day" ? ` · ${grouped.length} ${gran}s` : ""})</td>
-            <td style={td}>{money(tot.spend)}</td><td style={td}>{money(tot.rev)}</td>
-            <td style={td}>{x2(tot.spend ? tot.rev / tot.spend : null)}</td>
-            {hasNc && <td style={td}>{money(tot.nc_rev)}</td>}{hasNc && <td style={td}>{x2(tot.spend ? tot.nc_rev / tot.spend : null)}</td>}
-            <td style={td}>{Math.round(tot.orders).toLocaleString()}</td>
-            <td style={td}>{pct(tot.clicks ? (tot.orders / tot.clicks) * 100 : null)}</td>
-            <td style={td}>{tot.orders ? money(tot.rev / tot.orders) : "—"}</td>
-            <td style={td}>{tot.orders ? money(tot.spend / tot.orders) : "—"}</td>
-            <td style={td}>{pct(tot.imps ? (tot.clicks / tot.imps) * 100 : null)}</td>
-            <td style={td}>{tot.clicks ? `$${(tot.spend / tot.clicks).toFixed(2)}` : "—"}</td>
-            <td style={td}>{tot.imps ? `$${((tot.spend / tot.imps) * 1000).toFixed(2)}` : "—"}</td>
-            <td style={td}>{pct(totVis ? totVis.pct : null)}</td>
+            {cols.map(c => <td key={c.key} style={td}>{c.fmt(total[c.key])}</td>)}
           </tr>
           {grouped.map((r, i) => (
             <tr key={r.date}>
               <td style={{ ...td, textAlign: "left", fontWeight: 600, color: "#1F2937" }}>{label(r)}</td>
-              <td style={{ ...td, fontWeight: 600 }}>{money(r.spend)}{chg(i, "spend")}</td><td style={td}>{money(r.rev)}{chg(i, "rev")}</td>
-              <td style={{ ...td, color: "#1F5FD0", fontWeight: 600 }}>{x2(r.roas)}{chg(i, "roas")}</td>
-              {hasNc && <td style={td}>{money(r.nc_rev)}{chg(i, "nc_rev")}</td>}{hasNc && <td style={{ ...td, color: "#0369a1", fontWeight: 600 }}>{x2(r.ncroas)}{chg(i, "ncroas")}</td>}
-              <td style={td}>{Math.round(r.orders).toLocaleString()}{chg(i, "orders")}</td><td style={td}>{pct(r.cvr)}{chg(i, "cvr")}</td><td style={td}>{r.aov == null ? "—" : money(r.aov)}{chg(i, "aov")}</td><td style={td}>{r.cpa == null ? "—" : money(r.cpa)}{chg(i, "cpa", true)}</td>
-              <td style={td}>{pct(r.ctr)}{chg(i, "ctr")}</td><td style={td}>{r.cpc == null ? "—" : `$${r.cpc.toFixed(2)}`}{chg(i, "cpc", true)}</td>
-              <td style={td}>{r.cpm == null ? "—" : `$${r.cpm.toFixed(2)}`}{chg(i, "cpm", true)}</td><td style={td}>{pct(r.nvp)}</td>
+              {cols.map(c => <td key={c.key} style={{ ...td, ...c.style }}>{c.fmt(r[c.key])}{c.key !== "nvp" && chg(i, c.key, c.inverse)}</td>)}
             </tr>
           ))}
         </tbody>
