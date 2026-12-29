@@ -347,6 +347,16 @@ export const DIMENSIONS = [
   "launch_status",
   "funnel",
   "landing_page",
+  "look",
+  "visual_lead",
+  "speaker",
+  "hook_type",
+  "emotion",
+  "lead_symptom",
+  "audience",
+  "villain",
+  "offer_type",
+  "tag_check",
 ];
 
 export function dimensionValues(ads, dim) {

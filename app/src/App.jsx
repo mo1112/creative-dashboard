@@ -24,6 +24,12 @@ const fmtPct = (n) => n == null ? "—" : `${Number(n).toFixed(1)}%`;
 const MAX_AN_RULES = 8;
 const DEPTH_BG = ["transparent", "#F9FAFB", "#F3F4F6", "#F3F4F6", "#E5E7EB"];
 const depthBg = (d) => DEPTH_BG[Math.min(d, DEPTH_BG.length - 1)];
+// Labels that come only from watching the videos.
+const WATCHED_LABELS = {
+  look: "Look", visual_lead: "Who Is On Screen", speaker: "Who Is Talking", hook_type: "Hook Type", emotion: "Emotion",
+  lead_symptom: "Main Symptom", audience: "Audience", villain: "Blamed For It", offer_type: "Offer", tag_check: "Tag Check",
+};
+
 const TABS = ["Overview", "Attribution", "Win Rate", "Angles", "Triggers", "Concepts", "ICP", "Formats", "Mechanisms", "NVP Buckets", "Breakdowns", "Analysis", "Data Clean Up"];
 const THRESHOLDS = ["$1K", "$5K", "$15K", "$25K", "$50K", "$100K", "$150K+"];
 
@@ -1193,7 +1199,7 @@ export default function Dashboard() {
     launch_status: "Launch Status",
     naming_status: "Naming Status", convention: "Review Status",
   };
-  Object.assign(ALL_DIMS_LABELS, { landing_page: "Landing Page" }, manifest.brand?.labels || {});
+  Object.assign(ALL_DIMS_LABELS, { landing_page: "Landing Page" }, WATCHED_LABELS, manifest.brand?.labels || {});
   for (const k of Object.keys(ALL_DIMS_LABELS)) if (!(manifest.ads || []).some(a => a[k])) delete ALL_DIMS_LABELS[k];
   const TAB_DIM = { Angles: "angle", Triggers: "sub_angle", Concepts: "concept", ICP: "icp", Formats: "format", Mechanisms: "mechanism" };
   const visibleTabs = TABS.filter(t => !TAB_DIM[t] || ALL_DIMS_LABELS[TAB_DIM[t]]);
@@ -1381,7 +1387,7 @@ export default function Dashboard() {
                   <h3 style={{ fontSize: 14, fontWeight: 600, margin: 0, color: "#1F2937" }}>Weekly spend mix <span style={{ fontWeight: 400, fontSize: 11, color: "#9CA3AF" }}>· share of each week's spend, top 6 + other</span></h3>
                   <select value={wkDim} onChange={e => setWkDim(e.target.value)}
                     style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #D1D5DB", fontSize: 12, fontWeight: 600, color: "#1F2937" }}>
-                    {["angle", "format", "mechanism", "sub_angle", "awareness_stage", "strategist", "icp"].filter(d => ALL_DIMS_LABELS[d]).map(d => <option key={d} value={d}>{ALL_DIMS_LABELS[d] || d}</option>)}
+                    {["angle", "format", "mechanism", "sub_angle", "awareness_stage", "strategist", "icp", "look", "hook_type", "emotion"].filter(d => ALL_DIMS_LABELS[d]).map(d => <option key={d} value={d}>{ALL_DIMS_LABELS[d] || d}</option>)}
                   </select>
                 </div>
                 <ResponsiveContainer width="100%" height={280}>
@@ -1587,14 +1593,22 @@ export default function Dashboard() {
 
         {tab === "Breakdowns" && (
           <div>
-            <div style={{ display: "flex", gap: 3, background: "#E5E7EB", borderRadius: 6, padding: 2, marginBottom: 16, width: "fit-content" }}>
-              {["Funnel (TOF/MOF/BOF)", "Format", "Awareness Stage", "Script", "Strategist", "Launch Status", "Angle × Concept"].map(v => (
+            <div style={{ display: "flex", gap: 3, background: "#E5E7EB", borderRadius: 6, padding: 2, marginBottom: 16, flexWrap: "wrap", maxWidth: "100%", width: "fit-content" }}>
+              {["Funnel (TOF/MOF/BOF)", "Format", "Awareness Stage", "Script", "Strategist", "Launch Status", "Angle × Concept", ...Object.keys(WATCHED_LABELS).filter(k => ALL_DIMS_LABELS[k])].map(v => (
                 <button key={v} onClick={() => setBdView(v)} style={{
                   padding: "6px 14px", border: "none", borderRadius: 5, cursor: "pointer", fontSize: 12, fontWeight: 600,
                   background: bdView === v ? "#fff" : "transparent", color: bdView === v ? "#171512" : "#6B7280",
-                }}>{v === "Script" ? (ALL_DIMS_LABELS.script || v) : v}</button>
+                }}>{v === "Script" ? (ALL_DIMS_LABELS.script || v) : (WATCHED_LABELS[v] || v)}</button>
               ))}
             </div>
+
+            {WATCHED_LABELS[bdView] && (
+              <div style={{ background: "#fff", borderRadius: 10, padding: 16, border: "1px solid #E5E7EB", overflowX: "auto" }}>
+                <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 4px", color: "#1F2937" }}>Performance by {WATCHED_LABELS[bdView]}</h3>
+                <p style={{ fontSize: 11, color: "#9CA3AF", margin: "0 0 12px" }}>From watching the videos. Ads nobody has watched yet show as untagged.</p>
+                <BreakdownTable rows={toBreakdownRows(groupBy(ads, bdView))} nameLabel={WATCHED_LABELS[bdView]} dim={bdView} onRowClick={r => openModal(`${WATCHED_LABELS[bdView]}: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
+              </div>
+            )}
 
             {bdView === "Awareness Stage" && (
               <div style={{ background: "#fff", borderRadius: 10, padding: 16, border: "1px solid #E5E7EB", overflowX: "auto" }}>

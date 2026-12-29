@@ -16,7 +16,7 @@ Usage:
   python3 scripts/fetch_data.py --check    test the key + shop id (yesterday's Meta spend)
   python3 scripts/fetch_data.py --names 60 print the top ad / ad set names (to set up naming)
 """
-import json, os, pathlib, re, sys, time, urllib.request
+import hashlib, json, os, pathlib, re, sys, time, urllib.request
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from urllib.error import HTTPError
@@ -37,9 +37,18 @@ MATURE_DAYS = 14           # a creative counts in win rates once it is this many
 LOOKBACK = "2024-01-01"    # how far back to look for an ad's first spend day
 THUMBS = "https://files.triplewhale.com/thumbnails/facebook-ads"
 DIMS = ["product", "angle", "sub_angle", "concept", "icp", "script", "format", "mechanism", "awareness_stage", "creative_no",
-        "strategist", "editor", "hook", "batch", "landing_page", "adset_label", "task_id"]
+        "strategist", "editor", "hook", "batch", "landing_page", "adset_label", "task_id",
+        "look", "visual_lead", "speaker", "hook_type", "emotion", "lead_symptom", "audience", "villain", "offer_type", "tag_check"]
 # Editor-sheet task id as the ads carry it: "T-266", "T235 - H1", "Task 306 - ...", or "306 - H4".
 TASK = re.compile(r"\bT-?(\d{3})\b|\btask\s*#?\s*(\d{3})\b|^\s*(\d{3})\s*-\s*[HV]\d", re.I)
+
+
+def watched_tags(c):
+    """Labels from watching the videos, packed small enough for a secret (config "watched_tags"):
+    {"fields": [...], "vocab": [[values], ...], "rows": {sha1(creative_key)[:10]: [index or -1, ...]}}."""
+    w = c.get("watched_tags") or {}
+    return {k: {f: w["vocab"][j][x] for j, (f, x) in enumerate(zip(w["fields"], r)) if x >= 0}
+            for k, r in (w.get("rows") or {}).items()}
 
 
 def task_of(names, adsets=()):
@@ -450,6 +459,7 @@ def build(c, daily, ads, first, start, end, vis=()):
     out = []
     start_s, end_s = start.isoformat(), end.isoformat()
     last_days = set(days[-2:])
+    watched = watched_tags(c)
     for gk, rows in groups.items():
         rows.sort(key=lambda a: -n(a.get("total")))
         tags = {}
@@ -459,6 +469,9 @@ def build(c, daily, ads, first, start, end, vis=()):
         # Hand labels from creative teardowns (config.json -> "creative_tags", keyed by creative_key) win over the name.
         tags.update({k: v for k, v in ((c.get("creative_tags") or {}).get(gk) or {}).items() if k in DIMS and v})
         tags = finalize_tags(c, tags, rows, gk)
+        seen_tags = watched.get(hashlib.sha1(gk.encode()).hexdigest()[:10]) or {}
+        # Watched labels win over the name, except the funnel stage the team wrote in the name.
+        tags.update({k: v for k, v in seen_tags.items() if k in DIMS or (k == "funnel" and not tags.get("funnel"))})
         ids = [a["ad"] for a in rows]
         # dd rows: [day, spend, rev, orders, nc_rev, nc_orders, new_visitors, visitors, impressions, clicks,
         #           meta_rev, meta_orders, outbound_clicks]. Revenue and orders are Triple Whale's (Triple

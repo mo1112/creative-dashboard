@@ -27,6 +27,8 @@ const adsUnder = n => n.kind === "a" ? [n] : n.kind === "s" ? n.kids : n.kids.fl
 const TAG_FIELDS = [
   ["task_id", "Card"], ["product", "Product"], ["concept", "Concept"], ["angle", "Angle"], ["sub_angle", "Trigger"],
   ["mechanism", "Mechanism"], ["format", "Format"], ["script", "Structure"], ["awareness_stage", "Awareness"],
+  ["look", "Look"], ["visual_lead", "On screen"], ["speaker", "Talking"], ["hook_type", "Hook type"], ["emotion", "Emotion"],
+  ["lead_symptom", "Main symptom"], ["audience", "Audience"], ["villain", "Blamed"], ["offer_type", "Offer"], ["tag_check", "Tag check"],
   ["icp", "ICP"], ["hook", "Hook"], ["strategist", "Strategist"],
 ];
 // One creative's tags (the ad list popup's by-day view).
