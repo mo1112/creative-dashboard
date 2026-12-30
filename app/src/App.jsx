@@ -23,6 +23,7 @@ const fmtPct = (n) => n == null ? "—" : `${Number(n).toFixed(1)}%`;
 
 const MAX_AN_RULES = 8;
 const DEPTH_BG = ["transparent", "#F9FAFB", "#F3F4F6", "#F3F4F6", "#E5E7EB"];
+const BLOCK_LINE = "#1F5FD0"; // edge of an open group in the breakdown table
 const depthBg = (d) => DEPTH_BG[Math.min(d, DEPTH_BG.length - 1)];
 // Labels that come only from watching the videos.
 const WATCHED_LABELS = {
@@ -2174,6 +2175,41 @@ function TreeTable({ nodes, dimLabels, onLeafClick, onDaily, tendency, prevMap, 
   };
   walk(nodes, 0, "");
 
+  // An open top-level row and everything inside it reads as one block: a shaded header, a bar down the
+  // left edge, a heavy line under its last row, and a gap before the next one.
+  const COLS = 11 + (HAS_NC ? 2 : 0) + (HAS_NV ? 1 : 0);
+  let inBlock = false;
+  rows.forEach((r, i) => {
+    const next = rows[i + 1];
+    if (r.depth === 0) inBlock = !!next && next.depth > 0;
+    r.block = inBlock;
+    r.first = inBlock && r.depth === 0;
+    r.last = inBlock && (!next || next.depth === 0);
+    r.gapBefore = r.first && i > 0 && !rows[i - 1].last;
+    r.gapAfter = r.last && !!next;
+    r.subHead = inBlock && r.depth > 0 && !!next && next.depth > r.depth;
+    r.subEnd = inBlock && !r.last && r.depth > 1 && next.depth < r.depth;
+    r.bg = r.first ? "#E3EBFA" : r.subHead ? "#F1F5FC" : r.block ? "#FFFFFF" : depthBg(r.depth);
+  });
+  const rowLine = (r) => ({
+    background: r.bg,
+    borderTop: r.first ? `2px solid ${BLOCK_LINE}` : undefined,
+    borderBottom: r.last ? `2px solid ${BLOCK_LINE}` : r.first ? "1px solid #BCCDEE" : r.subEnd ? "1px solid #BCCDEE" : r.block || r.depth ? "1px solid #F3F4F6" : "1px solid #E5E7EB",
+  });
+  // First cell: indent, the block's bar, and a thin guide line for each deeper level.
+  const nameCell = (r) => {
+    const guides = r.block ? Array.from({ length: Math.max(0, r.depth) }, (_, k) => 17 + k * 24) : [];
+    return {
+      paddingLeft: 12 + r.depth * 24,
+      boxShadow: r.block ? `inset 4px 0 0 ${BLOCK_LINE}` : undefined,
+      backgroundImage: guides.length ? guides.map(() => "linear-gradient(#BCCDEE, #BCCDEE)").join(", ") : undefined,
+      backgroundSize: guides.length ? "1px 100%" : undefined,
+      backgroundRepeat: guides.length ? "no-repeat" : undefined,
+      backgroundPosition: guides.length ? guides.map(x => `${x}px 0`).join(", ") : undefined,
+    };
+  };
+  const gap = (key) => <tr key={key} aria-hidden="true"><td colSpan={COLS} style={{ height: 14, padding: 0, border: "none", background: "#fff" }} /></tr>;
+
   const delta = (path, key, cur, inverse = false) => {
     if (!tendency || !prevMap) return null;
     const p = prevMap.get(path)?.[key];
@@ -2186,8 +2222,8 @@ function TreeTable({ nodes, dimLabels, onLeafClick, onDaily, tendency, prevMap, 
   const dayRow = (r) => {
     const d = r.day;
     return (
-      <tr key={r.path} style={{ borderBottom: "1px solid #F3F4F6", background: "#FFFFFF" }}>
-        <td style={{ ...td, paddingLeft: 10 + r.depth * 20, color: "#374151" }}>
+      <tr key={r.path} style={rowLine(r)}>
+        <td style={{ ...td, ...nameCell(r), color: "#374151" }}>
           <span style={{ display: "inline-block", width: 14, color: "#9CA3AF" }}>🗓</span>{d.date}
         </td>
         <td style={td} />
@@ -2228,13 +2264,13 @@ function TreeTable({ nodes, dimLabels, onLeafClick, onDaily, tendency, prevMap, 
         </tr>
       </thead>
       <tbody>
-        {rows.map(r => r.day ? dayRow(r) : (
+        {rows.flatMap(r => [r.gapBefore && gap(`${r.path}-before`), r.day ? dayRow(r) : (
           <tr key={r.path}
             onClick={() => (r.isLeaf && !timeline) ? onLeafClick(r.n, r.path) : toggle(r.path)}
-            style={{ borderBottom: "1px solid #F3F4F6", cursor: "pointer", background: depthBg(r.depth) }}
+            style={{ ...rowLine(r), cursor: "pointer" }}
             onMouseEnter={e => (e.currentTarget.style.background = "#F3F4F6")}
-            onMouseLeave={e => (e.currentTarget.style.background = depthBg(r.depth))}>
-            <td style={{ ...td, paddingLeft: 10 + r.depth * 20, fontWeight: r.depth === 0 ? 600 : 500 }}>
+            onMouseLeave={e => (e.currentTarget.style.background = r.bg)}>
+            <td style={{ ...td, ...nameCell(r), fontSize: r.depth === 0 ? 13 : 12, fontWeight: r.depth === 0 ? 700 : r.subHead ? 600 : 500 }}>
               <span style={{ display: "inline-block", width: 14, color: "#9CA3AF" }}>{(!r.isLeaf || timeline) ? (r.isOpen ? "▼" : "▶") : "•"}</span>
               {r.n.value}
               <span style={{ fontSize: 10, color: "#9CA3AF", marginLeft: 6 }}>({r.n.agg.count})</span>
@@ -2255,7 +2291,7 @@ function TreeTable({ nodes, dimLabels, onLeafClick, onDaily, tendency, prevMap, 
             <td style={{ ...td, textAlign: "right", color: "#6B7280" }}>{pct2(r.n.agg.ctr)}{delta(r.path, "ctr", r.n.agg.ctr)}</td>
             <td style={{ ...td, textAlign: "right", color: "#6B7280" }}>{r.n.agg.cpm ? `$${r.n.agg.cpm.toFixed(1)}` : "—"}{delta(r.path, "cpm", r.n.agg.cpm, true)}</td>
           </tr>
-        ))}
+        ), r.gapAfter && gap(`${r.path}-after`)])}
       </tbody>
     </table>
     <AdPreview ad={preview} onClose={() => setPreview(null)} />
