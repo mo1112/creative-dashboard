@@ -31,9 +31,11 @@ const TAG_FIELDS = [
   ["lead_symptom", "Main symptom"], ["audience", "Audience"], ["villain", "Blamed"], ["offer_type", "Offer"], ["tag_check", "Tag check"],
   ["icp", "ICP"], ["hook", "Hook"], ["strategist", "Strategist"],
 ];
+let NAMES = {};
+export const setTagLabels = (labels) => { NAMES = labels; };
 // One creative's tags (the ad list popup's by-day view).
 export function CreativeTagStrip({ c }) {
-  const rows = TAG_FIELDS.map(([k, label]) => ({ k, label, v: c?.[k] })).filter(r => r.v != null && r.v !== "");
+  const rows = TAG_FIELDS.map(([k, label]) => ({ k, label: NAMES[k] || label, v: c?.[k] })).filter(r => r.v != null && r.v !== "");
   if (!rows.length) return <div style={{ fontSize: 11, color: MUTED, marginBottom: 10 }}>No tags for this ad yet.</div>;
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", padding: "8px 10px", background: "#F9FAFB", border: `1px solid ${LINE}`, borderRadius: 8, marginBottom: 10 }}>
@@ -51,7 +53,8 @@ function TagStrip({ node, tagOf }) {
   const rows = useMemo(() => {
     const under = adsUnder(node);
     const total = under.reduce((t, a) => t + (a.v?.[0] || 0), 0);
-    return TAG_FIELDS.map(([k, label]) => {
+    return TAG_FIELDS.map(([k, own]) => {
+      const label = NAMES[k] || own;
       const by = new Map();
       for (const a of under) {
         const c = tagOf(a.id); const val = c?.[k];

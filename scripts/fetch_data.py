@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from naming import clean, configure, parse
+from one_vocab import tidy
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 API = "https://api.triplewhale.com/api/v2/orcabase/api/sql"
@@ -45,8 +46,13 @@ TASK = re.compile(r"\bT-?(\d{3})\b|\btask\s*#?\s*(\d{3})\b|^\s*(\d{3})\s*-\s*[HV
 
 def watched_tags(c):
     """Labels from watching the videos, packed small enough for a secret (config "watched_tags"):
-    {"fields": [...], "vocab": [[values], ...], "rows": {sha1(creative_key)[:10]: [index or -1, ...]}}."""
+    {"fields": [...], "vocab": [[values], ...], "rows": {sha1(creative_key)[:10]: [index or -1, ...]}}.
+    Smaller form: "abc" (one character per value, "." = none) and "rows" as one string of key + one character per field."""
     w = c.get("watched_tags") or {}
+    if isinstance(w.get("rows"), str):
+        at, size = {ch: i for i, ch in enumerate(w["abc"])}, 10 + len(w["fields"])
+        recs = [w["rows"][i:i + size] for i in range(0, len(w["rows"]), size)]
+        return {r[:10]: {f: w["vocab"][j][at[ch]] for j, (f, ch) in enumerate(zip(w["fields"], r[10:])) if ch != "."} for r in recs}
     return {k: {f: w["vocab"][j][x] for j, (f, x) in enumerate(zip(w["fields"], r)) if x >= 0}
             for k, r in (w.get("rows") or {}).items()}
 
@@ -77,6 +83,7 @@ def retag(target, c):
     m = open_published(target.read_bytes())
     watched = watched_tags(c)
     n_done = sum(apply_watched(a, a["creative_key"], watched) for a in m["ads"])
+    tidy(m["ads"], c)
     one_spelling(m["ads"])
     target.write_text(json.dumps(m, separators=(",", ":"), default=str))
     return n_done
@@ -660,6 +667,7 @@ def build(c, daily, ads, first, start, end, vis=()):
                                  else f"Too new (< {MATURE_DAYS} days)")}
         out.append(rec)
 
+    tidy(out, c)
     one_spelling(out)
     out.sort(key=lambda a: -a["metrics"]["spend"])
     for i, a in enumerate(out, 1):

@@ -1,7 +1,7 @@
 import DailyView, { dailyRows } from "./Daily.jsx";
 import SpendMix from "./SpendMix.jsx";
 import NvpLedger from "./NvpLedger.jsx";
-import Attribution, { CreativeTagStrip } from "./Attribution.jsx";
+import Attribution, { CreativeTagStrip, setTagLabels } from "./Attribution.jsx";
 import { openExternal, adsManagerUrl, setBrand } from "./links.js";
 import { initVisitors, countVisitors, entriesForAds, hasVisitors } from "./visitors.js";
 import AdPreview, { PlayBadge, playable } from "./AdPreview.jsx";
@@ -1200,6 +1200,10 @@ export default function Dashboard() {
     naming_status: "Naming Status", convention: "Review Status",
   };
   Object.assign(ALL_DIMS_LABELS, { landing_page: "Landing Page" }, WATCHED_LABELS, manifest.brand?.labels || {});
+  // A brand can rename a column (config "labels"); the tab, the breakdown button and the tag strip follow it.
+  setTagLabels(manifest.brand?.labels || {});
+  const FORMAT_WORD = manifest.brand?.labels?.format || "Format";
+  const seenLabel = (k) => ALL_DIMS_LABELS[k] || WATCHED_LABELS[k];
   for (const k of Object.keys(ALL_DIMS_LABELS)) if (!(manifest.ads || []).some(a => a[k])) delete ALL_DIMS_LABELS[k];
   const TAB_DIM = { Angles: "angle", Triggers: "sub_angle", Concepts: "concept", ICP: "icp", Formats: "format", Mechanisms: "mechanism" };
   const visibleTabs = TABS.filter(t => !TAB_DIM[t] || ALL_DIMS_LABELS[TAB_DIM[t]]);
@@ -1570,8 +1574,8 @@ export default function Dashboard() {
         )}
         {tab === "Formats" && (
           <div style={{ background: "#fff", borderRadius: 10, padding: 16, border: "1px solid #E5E7EB", overflowX: "auto" }}>
-            <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 12px", color: "#1F2937" }}>Format Performance ({formats.length} formats) · <span style={{ fontWeight: 400, color: "#9CA3AF" }}>click a row to drill into creatives</span></h3>
-            <BreakdownTable rows={formats} nameLabel="Format" dim="format" onRowClick={r => openModal(`Format: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
+            <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 12px", color: "#1F2937" }}>{FORMAT_WORD} Performance ({formats.length}) · <span style={{ fontWeight: 400, color: "#9CA3AF" }}>click a row to drill into creatives</span></h3>
+            <BreakdownTable rows={formats} nameLabel={FORMAT_WORD} dim="format" onRowClick={r => openModal(`${FORMAT_WORD}: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
           </div>
         )}
 
@@ -1603,15 +1607,15 @@ export default function Dashboard() {
                 <button key={v} onClick={() => setBdView(v)} style={{
                   padding: "6px 14px", border: "none", borderRadius: 5, cursor: "pointer", fontSize: 12, fontWeight: 600,
                   background: bdView === v ? "#fff" : "transparent", color: bdView === v ? "#171512" : "#6B7280",
-                }}>{v === "Script" ? (ALL_DIMS_LABELS.script || v) : (WATCHED_LABELS[v] || v)}</button>
+                }}>{v === "Script" ? (ALL_DIMS_LABELS.script || v) : v === "Format" ? FORMAT_WORD : (seenLabel(v) || v)}</button>
               ))}
             </div>
 
             {WATCHED_LABELS[bdView] && (
               <div style={{ background: "#fff", borderRadius: 10, padding: 16, border: "1px solid #E5E7EB", overflowX: "auto" }}>
-                <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 4px", color: "#1F2937" }}>Performance by {WATCHED_LABELS[bdView]}</h3>
-                <p style={{ fontSize: 11, color: "#9CA3AF", margin: "0 0 12px" }}>From watching the videos. Ads nobody has watched yet show as untagged.</p>
-                <BreakdownTable rows={toBreakdownRows(groupBy(ads, bdView))} nameLabel={WATCHED_LABELS[bdView]} dim={bdView} onRowClick={r => openModal(`${WATCHED_LABELS[bdView]}: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
+                <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 4px", color: "#1F2937" }}>Performance by {seenLabel(bdView)}</h3>
+                <p style={{ fontSize: 11, color: "#9CA3AF", margin: "0 0 12px" }}>From watching the ads. Ads nobody has watched yet show as untagged.</p>
+                <BreakdownTable rows={toBreakdownRows(groupBy(ads, bdView))} nameLabel={seenLabel(bdView)} dim={bdView} onRowClick={r => openModal(`${seenLabel(bdView)}: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
               </div>
             )}
 
@@ -1654,7 +1658,7 @@ export default function Dashboard() {
             {bdView === "Format" && (
               <div style={{ background: "#fff", borderRadius: 10, padding: 16, border: "1px solid #E5E7EB", overflowX: "auto" }}>
                 <h3 style={{ fontSize: 14, fontWeight: 600, margin: "0 0 12px", color: "#1F2937" }}>Performance by Format ({formats.length} formats)</h3>
-                <BreakdownTable rows={formats} nameLabel="Format" dim="format" onRowClick={r => openModal(`Format: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
+                <BreakdownTable rows={formats} nameLabel={FORMAT_WORD} dim="format" onRowClick={r => openModal(`${FORMAT_WORD}: ${r.name}`, `${r.creatives} creatives · Spend ${fmt(r.spend)}`, r.ads)} />
               </div>
             )}
 
