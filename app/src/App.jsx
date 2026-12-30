@@ -1207,7 +1207,7 @@ export default function Dashboard() {
   for (const k of Object.keys(ALL_DIMS_LABELS)) if (!(manifest.ads || []).some(a => a[k])) delete ALL_DIMS_LABELS[k];
   const TAB_DIM = { Angles: "angle", Triggers: "sub_angle", Concepts: "concept", ICP: "icp", Formats: "format", Mechanisms: "mechanism" };
   const visibleTabs = TABS.filter(t => !TAB_DIM[t] || ALL_DIMS_LABELS[TAB_DIM[t]]);
-  const tabLabel = (t) => (t === "ICP" ? ALL_DIMS_LABELS.icp || t : t);
+  const tabLabel = (t) => (t === "ICP" ? ALL_DIMS_LABELS.icp || t : t === "Formats" ? manifest.brand?.labels?.format || t : t);
 
   const METRIC_MAP = {
     spend: { label: "Spend", fmt },
