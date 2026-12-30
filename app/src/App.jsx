@@ -1255,7 +1255,7 @@ export default function Dashboard() {
       <div style={{ maxWidth: 1280, margin: "0 auto", padding: "0 24px 40px" }}>
 
         <StaleBanner info={brandInfo} manifest={manifest} />
-        {manifest.visitors?.exact_to && (
+        {manifest.visitors?.exact_to && !manifest.visitors.rebuilt_to && (
           <div style={{ background: "#FFFBEB", border: "1px solid #FCD34D", borderRadius: 10, padding: "10px 16px", marginBottom: 16, fontSize: 13, color: "#92400E" }}>
             <strong>New visitor % reads a little low after {manifest.visitors.exact_to}.</strong> Triple Whale is only giving daily visitor counts, so repeat visitors are counted again. Spend, revenue and NCROAS are not affected.
           </div>

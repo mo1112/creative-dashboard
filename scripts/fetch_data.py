@@ -210,7 +210,7 @@ def open_published(raw):
     return json.loads(gzip.decompress(AESGCM(key).decrypt(base64.b64decode(e["iv"]), base64.b64decode(e["data"]), None)))
 
 
-def visitor_rows_from(m, daily, ads):
+def visitor_rows_from(m, daily, ads, keep_to=None):
     """Visitor rows for when sessions_table is off limits: the exact rows already published, up to the
     last full day they cover, then each ad's daily counts. In those later days someone who comes back on
     another day, or through another ad, is counted again. (Daily counts alone would be far off: over the
@@ -221,7 +221,7 @@ def visitor_rows_from(m, daily, ads):
     un = lambda fmt, size, t: struct.unpack(f"<{src['rows']}{fmt}", base64.b64decode(t))
     rows = []
     for di, ai, v in zip(un("B", 1, src["day"]), un("H", 2, src["ad"]), un("I", 4, src["v"])):
-        if days[di] <= exact_to:
+        if days[di] <= (keep_to or exact_to):
             a, camp, aset = src["ads"][ai]
             rows.append({"d": days[di], "ad": a, "c": camp, "s": aset, "v": v >> 1, "nw": v & 1})
     at = {a["ad"]: (str(a.get("camp_id") or ""), str(a.get("set_id") or "")) for a in ads}
@@ -235,6 +235,30 @@ def visitor_rows_from(m, daily, ads):
             vid -= 1
             rows.append({"d": r["d"], "ad": "" if ad.startswith("(not set)|") else ad, "c": camp, "s": aset, "v": vid, "nw": int(k < new)})
     return rows, exact_to
+
+
+def rebuilt_rows(c, key, m, ads, start, end):
+    """Published visitor history plus rebuilt rows for every later day (see rebuild_visitors.py). A finished
+    day is rebuilt once, after it has ended, and then kept. Returns (rows, last exact day, last kept day)."""
+    import rebuild_visitors as rv
+    src, last_full = m["visitors"], (end - timedelta(days=1)).isoformat()
+    keep = src.get("rebuilt_to") or src.get("exact_to") or (date.fromisoformat(m["days"][-1]) - timedelta(days=1)).isoformat()
+    rows, exact_to = visitor_rows_from(m, [], ads, keep)
+    first = start.isoformat()
+    rows = [r for r in rows if r["d"] >= first]
+    topics = {x: a.get("concept") or "-" for a in m["ads"] for x in a["meta_ad_ids"]}
+    at = {a["ad"]: (str(a.get("camp_id") or ""), str(a.get("set_id") or "")) for a in ads}
+    run = lambda q, a, b: sql(c["shop"], q, a, b, key)
+    R, d = rv.Rebuilder(rows, topics, exact_to), date.fromisoformat(keep) + timedelta(days=1)
+    while d <= end:
+        day = d.isoformat(); starts = rv.start_days(first, day)
+        got = rv.ask(run, META, starts, day)
+        if got["all"][day].get("all", (0, 0))[1]:
+            for a, v, new in R.day(day, starts, got):
+                camp, aset = at.get(a, ("", ""))
+                rows.append({"d": day, "ad": a, "c": camp, "s": aset, "v": v, "nw": new})
+        d += timedelta(days=1)
+    return rows, exact_to, max(keep, last_full)
 
 
 def pull(c, key, start, end):
@@ -299,8 +323,13 @@ def pull(c, key, start, end):
         print("  visitor-level table not allowed", flush=True)
         try:
             raw = urllib.request.urlopen(c["published_url"], timeout=60).read()
-            vis, c["exact_to"] = visitor_rows_from(open_published(raw), daily, ads)
-            print("  using the published visitor history, then daily counts", flush=True)
+            m = open_published(raw)
+            try:
+                vis, c["exact_to"], c["rebuilt_to"] = rebuilt_rows(c, key, m, ads, start, end)
+                print("  using the published visitor history, then days rebuilt from finished counts", flush=True)
+            except Exception as e3:
+                vis, c["exact_to"] = visitor_rows_from(m, daily, ads)
+                print(f"  rebuild failed ({type(e3).__name__}); using daily counts", flush=True)
         except Exception as e2:   # no new-visitor figures at all is better than wrong ones
             vis = []
             print(f"  no visitor history to use: {type(e2).__name__}", flush=True)
@@ -678,6 +707,10 @@ def build(c, daily, ads, first, start, end, vis=()):
         visitors["exact_to"] = c["exact_to"]
         nv_note = (f"New-visitor % is exact through {c['exact_to']}. After that Triple Whale only gives daily counts, so someone "
                    "who comes back on another day is counted again and the % reads a little low.")
+    if c.get("rebuilt_to"):
+        visitors["rebuilt_to"] = c["rebuilt_to"]
+        nv_note = (f"New-visitor % is exact through {c['exact_to']}. After that it is rebuilt from Triple Whale's own finished counts: "
+                   "the account and single ads match closely, groups of ads are close estimates.")
     return {
         "visitors": visitors, "window": WINDOW,
         "brand": {"name": c["name"], "business_ids": biz, "labels": c.get("labels") or {}},
